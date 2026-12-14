@@ -7,10 +7,10 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-14):** Phase 0 done on `feat/agent-durable-runs`
-> **except one item**: BASE-1's live-model numbers. The configured OpenAI
-> account is out of quota (design doc §9). BASE-2 and BASE-3 are done.
-> Phase 1 is next, starting with RUN-2. Supersedes the root-level
+> **Status (2026-12-14):** Phases 0 and 1 done on
+> `feat/agent-durable-runs` **except one item**: BASE-1's live-model
+> numbers. The configured OpenAI account is out of quota (design doc §9).
+> Phase 2 is next, starting with TOOL-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -79,108 +79,142 @@ a durable, cancellable, budgeted, audited run. The "plan" in this phase is
 fixed, `[ask_data(objective)]`, so the whole lifecycle is proven before
 any LLM planning exists.
 
-- [ ] **RUN-1 — Domain models and state machine.** (M)
-  - [ ] `agent/models.py`: `AnalysisRequest` (objective, `as_of`, profile,
-    `plan_approval: bool`), `Run`, `RunStatus` (§6.2), `Step`,
-    `StepStatus`, `RunUsage`, typed `RunError`.
-  - [ ] The transition table is a static mapping. Illegal transitions
-    raise. Exhaustive table-driven tests, with no LLM and no database.
-  - [ ] Objective validation reuses `QueryRequest`'s cleaning (control
-    characters, length) via a shared helper, plus
-    `AGENT_MAX_OBJECTIVE_LENGTH`.
-- [ ] **RUN-2 — State store: schema, role, migrations.** (L) (G-1, D-3)
-  - [ ] Add Alembic, configured for the `agent` schema only
-    (`ai_bi_analytics/migrations/`). Tables: `runs`, `steps`,
-    `run_events`, `evidence`, `metrics`, `reports`, `approvals` (the last
-    four can be created in their own phases). Every table has
-    `client_id NOT NULL`, indexed with the run id.
-  - [ ] `example/agent_role.sql` (idempotent, psql variables, the same
-    style as the other two): `ai_bi_agent` gets DML on `agent.*` only. It
-    gets explicit `REVOKE`s on `public` and `audit`, and the read-only role
-    gets no access to `agent`.
-  - [ ] `example/initdb/30_agent_role.sh`, a `migrate` one-shot compose
-    service, and `make migrate`.
-  - [ ] `AGENT_DATABASE_URL` setting. The engine is built in
-    `resources.py` only when `AGENT_ENABLED`. `Resources.close` disposes
-    it.
-  - [ ] `agent/store.py` `RunStore` in SQLAlchemy Core, portable to
-    SQLite for unit tests (G-9). **Every** read method takes `client_id`
-    and filters by it. There is no unscoped getter (I-3).
-  - [ ] Startup check (extend `core/startup_checks.py`): outside
-    development, refuse to boot when the agent role can `SELECT` a
-    business table or `audit.query_log`, or is a superuser (I-4).
-  - [ ] Integration test on Postgres 18: role privileges both ways, plus
-    migration up/down.
-- [ ] **RUN-3 — Worker and leasing.** (L) (D-4, G-11)
-  - [ ] `agent/leasing.py`: claim one `queued` run, or one whose lease
-    expired, with `FOR UPDATE SKIP LOCKED`. Set `lease_owner` and
-    `lease_expires_at`, and renew it with a heartbeat thread. Integration
-    tests only.
-  - [ ] `agent/worker.py`: N runner threads (`AGENT_WORKER_CONCURRENCY`,
-    default 4), its own `Resources` (shared builders), graceful SIGTERM
-    (finish the current step, release the lease), and a `/healthz`-style
-    liveness file or port for compose.
-  - [ ] `AGENT_EXECUTION=inline|worker`. Inline runs the runner in a
-    FastAPI background task, for dev and the unit tests.
-  - [ ] Compose `worker` service from the same image. It is not started
-    when `AGENT_ENABLED=false`.
-  - [ ] Resume: a run whose lease expired continues from its last
-    `completed` step. Completed steps are never re-executed
-    (checkpoint = step row + evidence).
-- [ ] **RUN-4 — Run budget and limits.** (M) (G-6, D-8, I-5)
-  - [ ] `agent/budget.py` `RunBudget`: the limits in §6.6, read from
-    `Settings` only. Usage is persisted on the run row after each step.
-    Checks run before each step and each LLM call, and raise
-    `BudgetExceededError` with a `run_budget` code.
-  - [ ] Token usage from `ask_data` comes from the pipeline's
-    `RunRecord.usage`, so NL→SQL and self-correction tokens count against
-    the run.
-  - [ ] The daily `SpendBudget` still applies, untouched.
-  - [ ] At submission: an active-runs-per-client cap (`429` with
-    `Retry-After`) and a daily-budget pre-check.
-  - [ ] Wall-clock deadline: the runner checks it between steps and passes
-    the remaining time to tools. `statement_timeout` already bounds a
-    single query.
-- [ ] **RUN-5 — Run context, audit correlation, telemetry.** (M) (G-2, G-10)
-  - [ ] `agent/context.py`: `ContextVar`s for `run_id`, `step_id` and
-    `client_id`, set by the runner. `get_request_id()` falls back to
-    `run:<id>` inside a run, so log lines and audit rows carry it.
-  - [ ] `audit.query_log` gets nullable `run_id varchar(36)` and
-    `step_id varchar(16)` (update `example/audit_role.sql` idempotently
-    with `ADD COLUMN IF NOT EXISTS`, `audit_table()`, and the
-    column-name test). `endpoint = 'agent'` for run calls.
-  - [ ] Spans: `agent.run` (root, linked to the submitting request's
-    trace), `agent.step` per step with tool, op and outcome attributes.
-    The pipeline's existing `query.*` spans nest under them.
-  - [ ] Metrics: `aibi.agent.runs{status}`, `aibi.agent.run.duration`,
+- [x] **RUN-1 — Domain models and state machine.** (M)
+  - [x] `agent/models.py`: `Run`, `RunStatus`, `Step`, `StepStatus`,
+    `RunUsage`, `RunErrorCode`, `Plan`/`PlanStep`, `RunEvent`. The request
+    body is `schemas/runs.py` `AnalysisRequest` (objective, `as_of`).
+    *Deviation:* `profile` and `plan_approval` arrive with the phases that
+    use them (Phase 5), and so do the `awaiting_*` states. This phase has
+    the six it can reach: queued, planning, executing, completed, failed,
+    cancelled.
+  - [x] The transition table is a static mapping (`TRANSITIONS`).
+    `check_transition` raises `IllegalTransitionError`. A table-driven
+    test covers all 36 pairs.
+  - [x] Objective validation shares `clean_user_text` with `QueryRequest`
+    (same messages), bounded by `AGENT_MAX_OBJECTIVE_LENGTH`.
+- [x] **RUN-2 — State store: schema, role, migrations.** (L) (G-1, D-3)
+  - [x] Alembic in `ai_bi_analytics/agent/migrations/` (next to the code
+    it migrates, not top-level), configured for the `agent` schema, or
+    none on SQLite. `0001_runs`: `runs`, `steps`, `run_events`, each
+    with `client_id NOT NULL`. The other tables come in their phases.
+    `python -m ai_bi_analytics.agent.migrate upgrade|downgrade|current`.
+  - [x] `example/agent_role.sql` (idempotent, psql variables):
+    `ai_bi_agent` gets SELECT, INSERT and UPDATE on `agent.*` only, with
+    **no DELETE**. It has explicit `REVOKE`s on `public` and `audit`, and
+    the read-only role is revoked from `agent`. Because there is no
+    DELETE, a retried step resets its row in place: the Postgres
+    integration test caught the first version deleting it.
+  - [x] `example/initdb/30_agent_role.sh`, a `migrate` one-shot compose
+    service (as the owner; the API and worker wait for it), and
+    `make migrate`.
+  - [x] `AGENT_DATABASE_URL` (required when `AGENT_ENABLED`). The agent
+    engine and services are built in `resources.py` only when enabled,
+    and `Resources.close` stops and disposes them.
+  - [x] `agent/store.py` `RunStore`, SQLAlchemy Core, runs on SQLite and
+    Postgres. Every read takes `client_id`, and there is no unscoped
+    getter (I-3). Runner-side writes take the lease owner instead.
+  - [x] Role check `assert_agent_role_is_safe` (in `agent/service.py`,
+    mirroring `assert_database_role_is_safe`), run at API startup and in
+    the worker. Outside development it refuses to boot when the role can
+    SELECT a business table or `audit.query_log`, or has a dangerous
+    attribute (I-4). `check_agent_settings` refuses inline execution
+    outside development.
+  - [x] Integration tests on Postgres 18: role privileges both ways (the
+    agent role can't read `public` or `audit`, or create tables; the
+    query role can't read `agent`; the owner is flagged), and migrations
+    match the store's tables (`compare_metadata`). Downgrade is
+    unit-tested on SQLite.
+- [x] **RUN-3 — Worker and leasing.** (L) (D-4, G-11)
+  - [x] Leasing lives in `RunStore` (`claim`, `heartbeat`, `release`)
+    rather than a separate `leasing.py`. `claim` picks the oldest run that
+    is queued or active with an expired lease, with
+    `FOR UPDATE SKIP LOCKED`, then a conditional UPDATE. An expired lease
+    counts in `lease_expiries`, and the run fails `worker_lost` after
+    `AGENT_MAX_ATTEMPTS`. SKIP LOCKED has an integration test (a row locked
+    by another transaction is skipped).
+  - [x] `agent/worker.py`: up to `AGENT_WORKER_CONCURRENCY` runs at once,
+    a heartbeat thread per run (every lease/3), and graceful SIGTERM: the
+    run stops before its next step and is released, with the lease
+    dropped. Liveness file (`AGENT_WORKER_LIVENESS_FILE`) for the compose
+    healthcheck. `python -m ai_bi_analytics.agent.worker`,
+    `make run_worker`.
+  - [x] `AGENT_EXECUTION=inline|worker`. Inline runs the runner in a
+    FastAPI background task, for dev and tests.
+  - [x] Compose `worker` service from the same image. With
+    `AGENT_ENABLED=false` (the compose default too) it exits 0 and
+    `restart: on-failure` leaves it down. Verified on the live stack.
+  - [x] Resume: steps already `completed` are skipped, and a stored plan
+    is reused. Unit-tested. The worker-kill end-to-end check is RELY-3.
+- [x] **RUN-4 — Run budget and limits.** (M) (G-6, D-8, I-5)
+  - [x] `agent/budget.py` `RunBudget` (`AGENT_MAX_STEPS`,
+    `AGENT_MAX_ASK_DATA_CALLS`, `AGENT_MAX_RUN_TOKENS`,
+    `AGENT_MAX_RUN_SECONDS`), from `Settings` only. Usage is persisted on
+    the run row with each step. The step cap is checked before each step.
+    Tokens and the deadline are checked before each step **and before each
+    LLM call**, via `GuardedProvider`, which wraps the provider for that
+    step. *Deviation:* this raises `RunStoppedError` and the run fails with
+    `budget_exhausted` or `deadline_exceeded`, so it is not confused with
+    the daily `BudgetExceededError`.
+  - [x] `GuardedProvider` sums every call's usage, NL→SQL and
+    self-correction included, and charges it to the step even when the
+    step fails.
+  - [x] The daily `SpendBudget` still applies, untouched.
+  - [x] At submission: the active-runs cap
+    (`AGENT_MAX_ACTIVE_RUNS_PER_CLIENT`, 429 `too_many_active_runs`) and
+    the daily-budget pre-check (429 `budget_exceeded`).
+  - [x] Wall-clock deadline from `started_at`. Passing the remaining time
+    to tools comes with the tool protocol (TOOL-1).
+- [x] **RUN-5 — Run context, audit correlation, telemetry.** (M) (G-2, G-10)
+  - [x] `bind_run(run_id, step_id)` in `core/request_context.py` (next to
+    the request id it sets, rather than a new `agent/context.py`). It sets
+    the request id to `run:<id>`, and log records gain `run_id` and
+    `step_id`.
+  - [x] `audit.query_log` gains `run_id varchar(36)` and
+    `step_id varchar(16)`, plus a partial index. The script stays
+    idempotent and the column-name test is updated. Run calls are
+    `endpoint = 'agent'`. Verified on the live stack.
+  - [x] Spans: `agent.run` (linked to the submitting request's trace via
+    the stored `traceparent`), then `agent.step` per step. The pipeline's
+    `query.*` spans nest under it.
+  - [x] Metrics: `aibi.agent.runs{status}`, `aibi.agent.run.duration`,
     `aibi.agent.steps{tool,outcome}`, `aibi.agent.run.tokens`.
-- [ ] **RUN-6 — Errors and cancellation.** (M) (I-7)
-  - [ ] Typed run errors in `core/errors.py`: `RunNotFoundError` (404),
-    `RunNotCancellableError` (409), `RunLimitError` (429), and
-    `RunFailedError` codes stored on the run (`plan_invalid`,
-    `budget_exhausted`, `deadline_exceeded`, `tool_failed`, `internal`).
-    Messages are client-safe. Details go to the log (SEC-4 policy).
-  - [ ] Cancellation sets `cancel_requested_at`. The runner checks it
-    before every step and every LLM or tool call, then transitions to
-    `cancelled`. Test: cancel during a slow fake tool, then assert no
-    further calls (I-7).
-- [ ] **RUN-7 — Run API.** (M)
-  - [ ] `api/routes/runs.py`, mounted only when `AGENT_ENABLED`:
-    `POST /api/v1/runs` (202 + `Location`), `GET /runs/{id}`,
-    `GET /runs/{id}/events?after=<seq>`, `POST /runs/{id}/cancel`,
-    `GET /runs?status=&limit=` (own runs only).
-  - [ ] `Idempotency-Key` header: unique `(client_id, key)`. A replay
-    returns the original run. A different body with the same key gets 422.
-  - [ ] Same auth, rate limit, error shape, security headers and
-    OpenAPI error docs as `/query` (`schemas/errors.py`).
-  - [ ] Cross-client tests for every route: 404, never 403, and nothing
-    leaks in the error body or timing-relevant paths (I-3).
-- [ ] **RUN-8 — The walking-skeleton `ask_data`.** (S)
-  - [ ] A minimal adapter: `pipeline.run(objective, explain=False,
-    record=…)`, with the result stored on the step. Replaced by TOOL-3 in
-    Phase 2. Exists so Phase 1 is end-to-end.
-  - [ ] An end-to-end test, inline mode, FakeProvider: submit → poll →
-    `completed`, with one audit row correlated to the run.
+- [x] **RUN-6 — Errors and cancellation.** (M) (I-7)
+  - [x] `RunNotFoundError` (404), `RunNotCancellableError` (409),
+    `TooManyActiveRunsError` (429), `IdempotencyConflictError` (422),
+    and `RunStoppedError`. Stored codes: `budget_exhausted`,
+    `deadline_exceeded`, `tool_failed`, `worker_lost` and `internal`
+    (`plan_invalid` arrives with the planner). Messages are client-safe:
+    `tool_failed` carries the tool's public message (e.g. "Unknown table
+    'x'"). Unexpected errors are logged and stored as "The run failed
+    unexpectedly."
+  - [x] Cancelling a queued, unclaimed run is immediate. Otherwise
+    `cancel_requested_at` is set, and the runner checks it before every
+    step and every LLM call. Test: cancel inside the first LLM call of a
+    step that would self-correct. The second call is never made (I-7).
+- [x] **RUN-7 — Run API.** (M)
+  - [x] `api/routes/runs.py`, mounted only when `AGENT_ENABLED`:
+    `POST /runs` (202 + `Location`), `GET /runs/{id}`,
+    `GET /runs/{id}/steps`, `GET /runs/{id}/events?after=&limit=` (the
+    cursor is the event id, `next_after` in the body),
+    `POST /runs/{id}/cancel`, `GET /runs?status=&limit=`.
+  - [x] `Idempotency-Key`: unique per `(client_id, key)`, with a hash of
+    the body. A replay returns the original run as 200 with
+    `Idempotent-Replayed: true`, and a different body gets 422. A
+    concurrent duplicate falls back to the winner.
+  - [x] Same auth, error shape, security headers and OpenAPI error docs.
+    *Deviation:* only the writes (`POST /runs`, cancel) count against the
+    rate limit, so polling doesn't use up a client's query allowance.
+  - [x] Cross-client tests for every route: 404 `run_not_found`, and the
+    id is not echoed (I-3).
+- [x] **RUN-8 — The walking-skeleton `ask_data`.** (S)
+  - [x] `RunRunner._ask_data`: `pipeline.run(objective, explain=False)` in
+    an audited session, with the response (minus prose and cursor) stored
+    on the step. Replaced by TOOL-3 in Phase 2.
+  - [x] End-to-end tests, inline mode, FakeProvider: submit → poll →
+    `completed`, with steps and events, plus an audit row carrying the
+    run id, the step id and `request_id = run:<id>`. Also run once against
+    the live compose stack (worker mode). With the OpenAI account out of
+    quota, that run failed cleanly as `tool_failed`/`llm_unavailable`.
 
 **Exit:** with `AGENT_ENABLED=true`, a run is persisted, leased, executed,
 audited (`run_id` in `query_log`), budgeted, cancellable and resumable
@@ -582,8 +616,6 @@ README.
 
 ## Next step
 
-Phase 0 is two small PRs: **BASE-1 + BASE-2** (docs only, so the
-decisions are reviewable before any code), then **BASE-3** (seed data, so
-every later phase has a known answer to test against). Then start Phase 1
-with **RUN-2** (store and role), because the state machine, worker and API
-all build on it.
+Phase 2, starting with **TOOL-1** (the tool protocol and registry), then
+**EVD-1** (evidence), because the planner and every later tool produce
+evidence through them. `RunRunner._ask_data` is the seam TOOL-3 replaces.

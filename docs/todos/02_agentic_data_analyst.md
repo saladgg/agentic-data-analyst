@@ -225,7 +225,7 @@ on every LLM call until its deadline. Fixed in RELY-1.
 ## 5. Decisions
 
 The full text (context, options, decision, revisit trigger) lives in
-[`docs/architecture.md`](../architecture.md#agent-layer-planned), which
+[`docs/architecture.md`](../architecture.md#agent-layer-in-progress), which
 is the single source. It was moved there in BASE-2.
 
 | ID | Decision |

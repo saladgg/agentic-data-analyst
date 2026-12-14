@@ -43,6 +43,7 @@ jobs:
       TEST_POSTGRES_OWNER_URL: postgresql+psycopg2://test_user:test_pwd@localhost:5432/ai_bi_db
       TEST_POSTGRES_READONLY_URL: postgresql+psycopg2://ai_bi_readonly:readonly_pwd@localhost:5432/ai_bi_db
       TEST_POSTGRES_AUDIT_URL: postgresql+psycopg2://ai_bi_audit_writer:audit_pwd@localhost:5432/ai_bi_db
+      TEST_POSTGRES_AGENT_URL: postgresql+psycopg2://ai_bi_agent:agent_pwd@localhost:5432/ai_bi_db
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +75,17 @@ jobs:
           -v audit_user=ai_bi_audit_writer -v audit_password=audit_pwd
           -v db_name=ai_bi_db -v ro_user=ai_bi_readonly
           -f example/audit_role.sql
+
+      - name: Create the agent schema and run-state role (shipped script)
+        # The integration tests run the migrations (as the owner) and check
+        # the role can reach run state only.
+        env:
+          PGPASSWORD: test_pwd
+        run: >-
+          psql -h localhost -U test_user -d ai_bi_db
+          -v agent_user=ai_bi_agent -v agent_password=agent_pwd
+          -v db_name=ai_bi_db -v owner_role=test_user -v ro_user=ai_bi_readonly
+          -f example/agent_role.sql
 
       - name: Format check
         # Check-only: `make format` rewrites files and always exits 0.

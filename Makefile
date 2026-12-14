@@ -16,6 +16,8 @@ help:
 	@echo "  make run_local      Run the API with auto-reload on :8000"
 	@echo "  make run_prod       Run the API without reload"
 	@echo "  make run_frontend   Run the Streamlit demo on :8501"
+	@echo "  make migrate        Upgrade the agent schema (AGENT_MIGRATION_DATABASE_URL)"
+	@echo "  make run_worker     Run the analysis-run worker (AGENT_ENABLED=true)"
 	@echo "  make format         Format code and apply lint fixes"
 	@echo "  make format-check   Check formatting without changing files (CI)"
 	@echo "  make lint           ruff + mypy"
@@ -136,6 +138,18 @@ run_local:
 run_prod:
 	uv run uvicorn $(APP) --host $(HOST) --port $(PORT)
 
+
+# ----------------------------------------------------------
+# Analysis runs (agent)
+# ----------------------------------------------------------
+# Migrations run as the database owner; see example/agent_role.sql.
+
+.PHONY: migrate run_worker
+migrate:
+	uv run python -m ai_bi_analytics.agent.migrate upgrade
+
+run_worker:
+	uv run python -m ai_bi_analytics.agent.worker
 
 # ----------------------------------------------------------
 # Run Frontend

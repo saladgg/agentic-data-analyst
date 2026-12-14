@@ -216,9 +216,9 @@ synchronous support.
 **Also added:** `explain: false` on the request skips the second LLM call,
 for callers that only need the rows.
 
-## Agent layer (planned)
+## Agent layer (in progress)
 
-Not built yet. The design is in
+Phase 1 is built: durable runs. The rest is planned. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -238,8 +238,23 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-The decisions below (D-1 to D-12) are recorded before the code, so they
-can be reviewed first. Each one says when to revisit it. The IDs match
+### What runs today (Phase 1)
+
+The plan is fixed, `[ask_data(objective)]`, so the whole lifecycle works
+before any LLM planning exists.
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run is 404 (I-3). |
+| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `agent.steps`, `agent.run_events` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. |
+| Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
+| Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
+| Runner | `agent/runner.py` | queued → planning → executing → completed/failed/cancelled. Skips completed steps on resume. `ask_data` = `QueryPipeline.run(explain=False)` in an audited session (`endpoint='agent'`, `run_id`, `step_id`, `request_id = run:<id>`). |
+| Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, so a cancel stops a self-correction mid-step (I-7). The daily `SpendBudget` still applies, plus an active-runs cap per client. |
+| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.step`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.run.tokens`. |
+
+The decisions below (D-1 to D-12) were recorded before the code, so they
+could be reviewed first. Each one says when to revisit it. The IDs match
 the design doc.
 
 ## Decision: our own plan-and-execute runner, not a framework (D-1)
