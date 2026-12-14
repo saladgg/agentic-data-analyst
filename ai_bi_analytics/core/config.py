@@ -69,6 +69,7 @@ class Settings(BaseSettings):
             means every table in ``queryable_schema`` (development only).
         redacted_columns (list[str]): ``table.column`` or ``column``
             entries hidden from the LLM and rejected by the SQL guard.
+        agent_* : Analysis runs (docs/architecture.md, "Agent layer").
     """
 
     app_name: str = Field(default="ai-bi-backend", alias="APP_NAME")
@@ -225,6 +226,55 @@ class Settings(BaseSettings):
     # Threads serving the synchronous request path (see docs/architecture.md).
     worker_threads: int = Field(default=40, ge=1, le=1000, alias="WORKER_THREADS")
 
+    # Analysis runs (agent backlog, Phase 1). Off by default: the run routes
+    # aren't mounted and the worker refuses to start (decision D-10).
+    agent_enabled: bool = Field(default=False, alias="AGENT_ENABLED")
+    # Run state, as a role that can only reach the agent schema (D-3).
+    agent_database_url: str | None = Field(
+        default=None, alias="AGENT_DATABASE_URL", repr=False
+    )
+    agent_schema: str = Field(default="agent", alias="AGENT_SCHEMA")
+    # worker: a separate process leases queued runs (D-4). inline: the API
+    # process runs them after responding (development and tests only).
+    agent_execution: Literal["worker", "inline"] = Field(
+        default="worker", alias="AGENT_EXECUTION"
+    )
+    agent_worker_concurrency: int = Field(
+        default=4, ge=1, le=64, alias="AGENT_WORKER_CONCURRENCY"
+    )
+    # Touched on every worker poll, for a container health check.
+    agent_worker_liveness_file: Path | None = Field(
+        default=None, alias="AGENT_WORKER_LIVENESS_FILE"
+    )
+    agent_poll_interval_seconds: float = Field(
+        default=1.0, gt=0, le=60, alias="AGENT_POLL_INTERVAL_SECONDS"
+    )
+    # A worker that stops renewing its lease for this long loses the run to
+    # another worker, which resumes it from its last completed step.
+    agent_lease_seconds: int = Field(
+        default=60, ge=5, le=3600, alias="AGENT_LEASE_SECONDS"
+    )
+    # Lease expiries tolerated before a run is failed (worker_lost).
+    agent_max_attempts: int = Field(default=3, ge=1, le=10, alias="AGENT_MAX_ATTEMPTS")
+    agent_max_objective_length: int = Field(
+        default=1000, ge=10, le=8000, alias="AGENT_MAX_OBJECTIVE_LENGTH"
+    )
+    # Per-run budget (D-8). Server configuration only: nothing in a request
+    # or a plan can raise these.
+    agent_max_steps: int = Field(default=8, ge=1, le=50, alias="AGENT_MAX_STEPS")
+    agent_max_ask_data_calls: int = Field(
+        default=6, ge=1, le=50, alias="AGENT_MAX_ASK_DATA_CALLS"
+    )
+    agent_max_run_tokens: int = Field(
+        default=60_000, ge=1_000, alias="AGENT_MAX_RUN_TOKENS"
+    )
+    agent_max_run_seconds: int = Field(
+        default=300, ge=10, le=3600, alias="AGENT_MAX_RUN_SECONDS"
+    )
+    agent_max_active_runs_per_client: int = Field(
+        default=2, ge=1, le=100, alias="AGENT_MAX_ACTIVE_RUNS_PER_CLIENT"
+    )
+
     # SKIP_DOTENV=1 ignores a local .env, so the pre-push test hook sees the
     # same configuration as CI (which has no .env) instead of a developer's.
     # extra="ignore": .env is shared with docker compose (REDIS_PASSWORD),
@@ -260,6 +310,12 @@ class Settings(BaseSettings):
         if duplicates:
             raise ValueError(f"API_KEYS has duplicate client ids: {duplicates}")
         return value
+
+    @model_validator(mode="after")
+    def _agent_has_a_store(self) -> "Settings":
+        if self.agent_enabled and not self.agent_database_url:
+            raise ValueError("AGENT_ENABLED needs AGENT_DATABASE_URL (run state)")
+        return self
 
     @model_validator(mode="after")
     def _some_api_key_configured(self) -> "Settings":
@@ -327,7 +383,7 @@ class Settings(BaseSettings):
             )
         }
 
-    @field_validator("queryable_schema", "audit_schema")
+    @field_validator("queryable_schema", "audit_schema", "agent_schema")
     @classmethod
     def _schema_is_identifier(cls, value: str) -> str:
         # Interpolated into the connection's search_path option.

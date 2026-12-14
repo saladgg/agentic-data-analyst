@@ -217,3 +217,47 @@ def store(tmp_path, clock):
     migrate.upgrade(agent_engine, None)
     yield RunStore(agent_engine, None, lease_seconds=60, clock=clock)
     agent_engine.dispose()
+
+
+@pytest.fixture()
+def agent_settings(settings, tmp_path):
+    """The test settings with runs enabled, executed inline."""
+    return settings.model_copy(
+        update={
+            "agent_enabled": True,
+            "agent_database_url": f"sqlite:///{tmp_path / 'agent.db'}",
+            "agent_execution": "inline",
+            "rate_limit_requests": 1000,
+        }
+    )
+
+
+@pytest.fixture()
+def agent(agent_settings, resources):
+    """The run services over the fake resources, schema migrated."""
+    from ai_bi_analytics.agent import migrate
+    from ai_bi_analytics.agent.service import build_agent_services
+
+    services = build_agent_services(agent_settings, resources)
+    migrate.upgrade(services.engine, None)
+    resources.agent = services
+    yield services
+    services.close()
+
+
+@pytest.fixture()
+def agent_app(agent_settings, resources, agent, db_session):
+    application = create_app(agent_settings, resources_factory=lambda _cfg: resources)
+
+    def override_get_db():
+        yield db_session
+
+    application.dependency_overrides[get_db] = override_get_db
+    application.dependency_overrides[verify_api_key] = lambda: Principal("test-client")
+    return application
+
+
+@pytest.fixture()
+def agent_client(agent_app):
+    with TestClient(agent_app) as c:
+        yield c

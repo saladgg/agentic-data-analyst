@@ -2,9 +2,10 @@
 Query audit log (audit FEAT-1).
 
 One row per ``/api/query`` and ``/api/query/next`` request that reached
-the pipeline: who asked, what ran, how it ended, how long it took and how
-many tokens it cost. Requests refused before that (401, 429) are in the
-access log, not here.
+the pipeline, and per query an analysis run made (``endpoint = 'agent'``,
+with ``run_id`` and ``step_id``): who asked, what ran, how it ended, how
+long it took and how many tokens it cost. Requests refused before that
+(401, 429) are in the access log, not here.
 
 Written through its own connection (``AUDIT_DATABASE_URL``), normally as
 a role that may only INSERT into ``<AUDIT_SCHEMA>.query_log`` (see
@@ -45,7 +46,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import AppError
-from ai_bi_analytics.core.request_context import get_request_id
+from ai_bi_analytics.core.request_context import get_request_id, get_run_context
 from ai_bi_analytics.db.errors import translate_db_error
 from ai_bi_analytics.services.pipeline import RunRecord
 
@@ -86,6 +87,9 @@ def audit_table(schema: str | None) -> Table:
         Column("input_tokens", Integer, nullable=False),
         Column("output_tokens", Integer, nullable=False),
         Column("sql_model", String(100), nullable=False),
+        # Set when the query ran inside an analysis run (agent RUN-5).
+        Column("run_id", String(36)),
+        Column("step_id", String(16)),
         # INSERT ... RETURNING needs SELECT on the returned columns, which
         # the INSERT-only audit role deliberately lacks.
         implicit_returning=False,
@@ -147,12 +151,15 @@ def audited(
     client_id: str,
     endpoint: str,
     question: str | None = None,
+    record: RunRecord | None = None,
 ) -> Iterator[RunRecord]:
     """
     Yields the RunRecord the pipeline fills in, and writes the audit row
-    when the block ends, however it ends.
+    when the block ends, however it ends. Pass ``record`` to keep reading
+    it after a failure (the agent runner charges a failed step's tokens).
     """
-    record = RunRecord()
+    record = record if record is not None else RunRecord()
+    run_id, step_id = get_run_context()
     started = time.perf_counter()
     outcome = "ok"
     try:
@@ -186,5 +193,7 @@ def audited(
                     "input_tokens": record.usage.input_tokens,
                     "output_tokens": record.usage.output_tokens,
                     "sql_model": cfg.llm_sql_model,
+                    "run_id": run_id,
+                    "step_id": step_id,
                 }
             )

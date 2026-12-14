@@ -102,8 +102,26 @@ def check_operational_settings(cfg: Settings) -> None:
         logger.warning("AUDIT_DATABASE_URL is not set: queries are not audited.")
 
 
+def check_agent_settings(cfg: Settings) -> None:
+    """
+    Inline runs execute in the API process: a restart loses them until a
+    worker exists to resume them, and long runs hold API threads. Fine for
+    development, refused elsewhere (agent decision D-4).
+    """
+    if not cfg.agent_enabled or cfg.agent_execution != "inline":
+        return
+    message = "AGENT_EXECUTION=inline runs analyses inside the API process."
+    if cfg.env != DEVELOPMENT_ENV:
+        raise UnsafeConfigurationError(
+            message + " Run `python -m ai_bi_analytics.agent.worker` and use "
+            "AGENT_EXECUTION=worker."
+        )
+    logger.warning("%s Allowed only because ENV=%s.", message, cfg.env)
+
+
 def run_startup_checks(cfg: Settings) -> None:
     check_query_scope(cfg)
     check_api_keys(cfg)
     check_llm_configured(cfg)
     check_operational_settings(cfg)
+    check_agent_settings(cfg)

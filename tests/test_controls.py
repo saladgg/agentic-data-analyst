@@ -609,7 +609,10 @@ def test_audit_table_matches_the_role_script():
     script = (Path(__file__).parents[1] / "example" / "audit_role.sql").read_text()
 
     for column in audit_table("audit").columns:
-        assert f"  {column.name} " in script, column.name
+        assert (
+            f"  {column.name} " in script
+            or f"ADD COLUMN IF NOT EXISTS {column.name} " in script
+        ), column.name
 
 
 # ---------------------------------------------------------------------------

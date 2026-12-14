@@ -60,10 +60,17 @@ CREATE TABLE IF NOT EXISTS :"audit_schema".query_log (
   sql_model varchar(100) NOT NULL
 );
 
+-- Added in 1.5 (analysis runs): which run and step made the query. ADD
+-- COLUMN IF NOT EXISTS upgrades a log created by an earlier version.
+ALTER TABLE :"audit_schema".query_log ADD COLUMN IF NOT EXISTS run_id varchar(36);
+ALTER TABLE :"audit_schema".query_log ADD COLUMN IF NOT EXISTS step_id varchar(16);
+
 CREATE INDEX IF NOT EXISTS query_log_created_at_idx
   ON :"audit_schema".query_log (created_at);
 CREATE INDEX IF NOT EXISTS query_log_client_created_idx
   ON :"audit_schema".query_log (client_id, created_at);
+CREATE INDEX IF NOT EXISTS query_log_run_idx
+  ON :"audit_schema".query_log (run_id) WHERE run_id IS NOT NULL;
 
 SELECT format('CREATE ROLE %I LOGIN', :'audit_user')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'audit_user')
