@@ -15,6 +15,19 @@ MIN_QUESTION_LENGTH = 3
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
+def clean_user_text(value: str, field: str, max_length: int) -> str:
+    """
+    Removes control characters and checks the length of text that goes
+    into an LLM prompt (audit SEC-6). Shared by questions and objectives.
+    """
+    value = _CONTROL_CHARS.sub("", value).strip()
+    if len(value) < MIN_QUESTION_LENGTH:
+        raise ValueError(f"{field} must be at least {MIN_QUESTION_LENGTH} characters")
+    if len(value) > max_length:
+        raise ValueError(f"{field} must be at most {max_length} characters")
+    return value
+
+
 class QueryRequest(BaseModel):
     """
     Input payload containing the user's natural-language question.
@@ -49,15 +62,7 @@ class QueryRequest(BaseModel):
     @field_validator("question")
     @classmethod
     def clean_question(cls, value: str) -> str:
-        value = _CONTROL_CHARS.sub("", value).strip()
-        if len(value) < MIN_QUESTION_LENGTH:
-            raise ValueError(
-                f"question must be at least {MIN_QUESTION_LENGTH} characters"
-            )
-        max_length = get_settings().max_question_length
-        if len(value) > max_length:
-            raise ValueError(f"question must be at most {max_length} characters")
-        return value
+        return clean_user_text(value, "question", get_settings().max_question_length)
 
     @field_validator("limit")
     @classmethod

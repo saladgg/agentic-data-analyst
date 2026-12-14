@@ -1,0 +1,154 @@
+"""
+Analysis runs (agent backlog RUN-7). Mounted under /api/v1 only when
+AGENT_ENABLED.
+
+Submitting and cancelling count against the client's rate limit. Reading a
+run doesn't: clients poll, and a poll is a single indexed read. Every
+read is scoped to the calling client; another client's run is 404.
+"""
+
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
+
+from ai_bi_analytics.agent.models import RunStatus
+from ai_bi_analytics.agent.service import AgentServices, submit_run
+from ai_bi_analytics.api.deps import (
+    get_agent,
+    get_app_settings,
+    get_spend_budget,
+    rate_limited_client,
+    verify_api_key,
+)
+from ai_bi_analytics.core.config import Settings
+from ai_bi_analytics.core.security import Principal
+from ai_bi_analytics.schemas.errors import RUN_ERROR_RESPONSES
+from ai_bi_analytics.schemas.runs import (
+    AnalysisRequest,
+    EventListResponse,
+    EventOut,
+    RunListResponse,
+    RunResponse,
+    StepListResponse,
+    StepOut,
+)
+from ai_bi_analytics.services.budget import SpendBudget
+
+router = APIRouter(tags=["runs"], responses=RUN_ERROR_RESPONSES)
+
+IdempotencyKey = Annotated[
+    str | None,
+    Header(
+        alias="Idempotency-Key",
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+        description=(
+            "Makes a retried submission return the original run instead of "
+            "starting another. Reusing a key with a different body is 422."
+        ),
+    ),
+]
+
+
+@router.post(
+    "/runs",
+    status_code=202,
+    response_model=RunResponse,
+    responses={200: {"description": "A repeat of an earlier Idempotency-Key."}},
+)
+def create_run(
+    payload: AnalysisRequest,
+    response: Response,
+    background: BackgroundTasks,
+    idempotency_key: IdempotencyKey = None,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+    budget: SpendBudget = Depends(get_spend_budget),
+    cfg: Settings = Depends(get_app_settings),
+) -> RunResponse:
+    """
+    Queues an analysis and returns at once; poll ``GET /runs/{id}``. The
+    client's daily token budget must not be used up already.
+    """
+    budget.check(principal.client_id)
+    run, created = submit_run(
+        agent,
+        cfg,
+        client_id=principal.client_id,
+        objective=payload.objective,
+        as_of=payload.as_of or datetime.now(UTC).date(),
+        idempotency_key=idempotency_key,
+    )
+    response.headers["Location"] = f"/api/v1/runs/{run.id}"
+    if not created:
+        response.status_code = 200
+        response.headers["Idempotent-Replayed"] = "true"
+    elif cfg.agent_execution == "inline":
+        background.add_task(agent.worker.run_inline, run.id)
+    return RunResponse.from_run(run)
+
+
+@router.get("/runs", response_model=RunListResponse)
+def list_runs(
+    status: RunStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> RunListResponse:
+    """The client's runs, newest first."""
+    runs = agent.store.list_runs(principal.client_id, status=status, limit=limit)
+    return RunListResponse(runs=[RunResponse.from_run(r) for r in runs])
+
+
+@router.get("/runs/{run_id}", response_model=RunResponse)
+def get_run(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> RunResponse:
+    return RunResponse.from_run(agent.store.get_run(principal.client_id, str(run_id)))
+
+
+@router.get("/runs/{run_id}/steps", response_model=StepListResponse)
+def get_steps(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> StepListResponse:
+    """Each executed step with its output (for ask_data, the query result)."""
+    steps = agent.store.list_steps(principal.client_id, str(run_id))
+    return StepListResponse(steps=[StepOut.from_step(s) for s in steps])
+
+
+@router.get("/runs/{run_id}/events", response_model=EventListResponse)
+def get_events(
+    run_id: uuid.UUID,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> EventListResponse:
+    """The run's history, oldest first. Poll with ``after=next_after``."""
+    events = agent.store.list_events(
+        principal.client_id, str(run_id), after=after, limit=limit
+    )
+    return EventListResponse(
+        events=[EventOut.from_event(e) for e in events],
+        next_after=events[-1].id if events else after,
+    )
+
+
+@router.post("/runs/{run_id}/cancel", status_code=202, response_model=RunResponse)
+def cancel_run(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+) -> RunResponse:
+    """
+    A queued run is cancelled at once; a running one stops before its next
+    step or LLM call. 409 when the run has already finished.
+    """
+    run = agent.store.request_cancel(principal.client_id, str(run_id))
+    return RunResponse.from_run(run)
