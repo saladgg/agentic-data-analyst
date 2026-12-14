@@ -7,10 +7,11 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-14):** Phases 0 and 1 done on
-> `feat/agent-durable-runs` **except one item**: BASE-1's live-model
-> numbers. The configured OpenAI account is out of quota (design doc §9).
-> Phase 2 is next, starting with TOOL-1. Supersedes the root-level
+> **Status (2026-12-14):** Phases 0 to 2 done (Phase 2 on
+> `feat/agent-planned-investigations`) **except one item**: BASE-1's
+> live-model numbers. The configured OpenAI account is out of quota
+> (design doc §9), so the live agent evaluation hasn't run either. Phase 3
+> is next, starting with CALC-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -225,103 +226,139 @@ suite passes untouched).
 
 ## Phase 2 — Tools, evidence, planner 🟠 (L) → `feat(agent): planned multi-step investigations`
 
-- [ ] **TOOL-1 — Tool contract and registry.** (M)
-  - [ ] The `Tool` protocol (§6.4). The registry rejects any tool whose
-    `side_effects != "none"`. The planner's tool catalogue (names,
-    descriptions, input JSON schemas) is generated from the registry.
-  - [ ] A contract test suite parametrised over every registered tool:
-    input and output models round-trip, errors stay in the closed set,
-    the timeout is honoured, the tool uses only `ToolContext`, and there
-    are no module-level clients.
-- [ ] **TOOL-2 — `describe_scope`.** (S)
-  - [ ] Returns the client's narrowed `QueryScope.description` plus the
-    `SemanticContext` glossary, through `pipeline._scope`. This needs a
-    small public `QueryPipeline.scope(db, client_id)`, not access to the
-    private method.
-  - [ ] Test: a client with a narrowed policy never sees hidden tables,
-    columns or sampled values (reuse the `test_query_scope.py` fixtures).
-- [ ] **TOOL-3 — `ask_data`.** (M) (D-2, G-3, G-5)
-  - [ ] Input: `question`, `expects` (column roles). It calls
-    `pipeline.run(..., explain=False, record=record)` inside the run
-    context, and copies `record.usage` into the run budget.
-  - [ ] It never accepts SQL. A test asserts that the input model has no
-    SQL field, and I-1 is checked by an import and AST scan of `agent/`.
-  - [ ] Maps pipeline errors to tool errors (§6.4). `query_too_expensive`
-    and `unsafe_sql` are reported to the planner for a re-plan, not
-    retried blindly.
-- [ ] **TOOL-4 — Result contract check.** (M)
-  - [ ] Deterministically maps result columns to the expected roles: a
-    `period` column parses as a date or month, `measure` is numeric, and
-    `segment` is text with no duplicate `(period, segment)` pairs.
-  - [ ] On a mismatch: one retry where the question is rephrased with
+- [x] **TOOL-1 — Tool contract and registry.** (M)
+  - [x] The `Tool` protocol (§6.4), in `agent/tools/base.py`. The
+    registry rejects any tool whose `side_effects != "none"`, and
+    duplicate names. The planner's tool catalogue (names, descriptions,
+    input JSON schemas with references inlined) is generated from the
+    registry.
+  - [x] A contract test suite parametrised over every registered tool:
+    typed input and output models, inputs closed (`extra=forbid`, no SQL
+    field), a bounded timeout. Errors stay in the closed set
+    (`ToolErrorCode`, `tool_error`), and the timeout is honoured
+    (`ToolContext.check_time`, tested through the runner). "No
+    module-level clients" is the I-1 scan: tools get everything from
+    `ToolContext`.
+- [x] **TOOL-2 — `describe_scope`.** (S)
+  - [x] Returns the client's narrowed `QueryScope.description` plus the
+    `SemanticContext` glossary, through a new public
+    `QueryPipeline.scope(db, client_id)` (the private `_scope` is gone).
+  - [x] Test: a client with a narrowed policy never sees hidden tables,
+    columns or sampled values (the `test_access_policy.py` scope).
+- [x] **TOOL-3 — `ask_data`.** (M) (D-2, G-3, G-5)
+  - [x] Input: `question`, `expects` (column roles). It calls
+    `pipeline.run(..., explain=False, record=record)` in an audited
+    session. Its tokens reach the run budget through `GuardedProvider`,
+    which every LLM call of the step goes through.
+  - [x] It never accepts SQL. A test asserts that no tool's input model
+    has a SQL field. I-1 is checked by an import and AST scan of
+    `agent/tools/`, `planner.py` and `summary.py`: no SQLAlchemy (except
+    the session type and driver errors in `base.py`), no executor or
+    guard, no `.execute(` or `text(`.
+  - [x] Maps pipeline errors to tool errors (§6.4). `query_too_expensive`,
+    `unsafe_sql`, `query_failed` and `contract_mismatch` are reported to
+    the planner for a re-plan, not retried blindly.
+- [x] **TOOL-4 — Result contract check.** (M)
+  - [x] Deterministically maps result columns to the expected roles
+    (`agent/tools/contract.py`): a `period` column holds dates, months,
+    days, quarters or (for a "year" hint) year numbers; `measure` is
+    numeric; `segment` is text. No duplicate `(period, segment)` pairs; a
+    measure on its own must be one value. A name matching the hint
+    decides between candidates. An empty result fits (nothing matched is
+    an answer); a truncated one never does.
+  - [x] On a mismatch: one retry where the question is rephrased with
     the mismatch appended, then `contract_mismatch`.
-  - [ ] Unit tests over hand-built result shapes: wrong types, missing
-    role, duplicate keys, truncated result.
-- [ ] **EVD-1 — Evidence store.** (M) (§6.5, G-14)
-  - [ ] `agent.evidence` holds immutable rows (an UPDATE or DELETE grant
-    exists only for the retention purge, RELY-4). The per-run byte cap is
-    enforced at write.
-  - [ ] Each row records the SQL that ran (post-row-filter canonical),
+  - [x] Unit tests over hand-built result shapes: wrong types, missing
+    role, ambiguous columns, duplicate keys, truncated result.
+- [x] **EVD-1 — Evidence store.** (M) (§6.5, G-14)
+  - [x] `agent.evidence` (migration `0002_plans_evidence`) holds
+    immutable rows. *Deviation:* immutability is a trigger that refuses
+    UPDATE and DELETE (Postgres and SQLite), on top of the role having no
+    DELETE: the role's default privileges include UPDATE on the whole
+    schema. RELY-4's purge will need to drop or bypass the trigger. The
+    per-run byte cap (`AGENT_MAX_EVIDENCE_BYTES`) is enforced at write;
+    passing it fails the run `budget_exhausted`.
+  - [x] Each row records the SQL that ran (post-row-filter canonical),
     assumptions, `truncated`, `source`, `executed_at`, scope and context
-    fingerprints, and `sql_model`.
-- [ ] **EVD-2 — Cache provenance.** (S) (G-4)
-  - [ ] `CachedAnswer` gains `executed_at`. Entries without it are treated
-    as misses, the same way the existing shape guard does.
-  - [ ] `QueryResponse` gains optional `source` and `executed_at`, which
-    are additive and harmless to existing clients. Evidence copies them.
-- [ ] **EVD-3 — Bounded summaries for the model.** (S)
-  - [ ] A deterministic summariser: columns and types, row count,
+    fingerprints, `sql_model`, the columns with their types, and the
+    roles the contract assigned.
+- [x] **EVD-2 — Cache provenance.** (S) (G-4)
+  - [x] `CachedAnswer` gains `executed_at` (and `sql_model`). Entries
+    without it are treated as misses, the same way the existing shape
+    guard does.
+  - [x] `QueryResponse` gains optional `source` (`llm`, `cache` or
+    `page`) and `executed_at`, which are additive and harmless to
+    existing clients. Evidence copies them.
+- [x] **EVD-3 — Bounded summaries for the model.** (S)
+  - [x] `agent/summary.py`: columns and types, roles, row count,
     truncated flag, the first and last k rows, and per-numeric-column
-    min/max/sum. Always wrapped in `untrusted_block` (I-8). Capped at
-    `AGENT_SUMMARY_MAX_CHARS`.
-- [ ] **PLAN-1 — Planner prompt and task.** (M) (D-1, D-7)
-  - [ ] `LLMClient.plan()` with `LLM_PLAN_MODEL` and
+    min/max/sum computed with `Decimal`. Always wrapped in
+    `untrusted_block` (I-8). Capped at `AGENT_SUMMARY_MAX_CHARS`: the
+    rows shrink first, then the text is cut. Failed steps get a
+    `<failed_step>` summary for the re-plan.
+- [x] **PLAN-1 — Planner prompt and task.** (M) (D-1, D-7)
+  - [x] `LLMClient.plan()` with `LLM_PLAN_MODEL` and
     `LLM_PLAN_MAX_TOKENS`. The system rules are a static constant.
     Untrusted blocks hold the objective, `as_of`, the scope description,
     glossary, tool catalogue and (on a re-plan) evidence summaries plus
-    the reason.
-  - [ ] The prompt rules: aggregate in SQL, one question per step, state
-    assumptions, and the `as_of`-relative periods resolved to explicit
-    dates.
-- [ ] **PLAN-2 — Plan schema.** (S) (G-8)
-  - [ ] A Pydantic `Plan` plus a hand-written JSON schema that satisfies
-    strict structured-output rules (every property required, nullable
-    instead of optional, `additionalProperties: false`). A test checks the
-    schema against those rules, so a schema edit can't break the live
-    provider silently.
-  - [ ] A tolerant parser in the style of `parse_sql_response`: bounded
+    the failures.
+  - [x] The prompt rules: aggregate in SQL, one question per step, name
+    the expected roles, state assumptions, and resolve `as_of`-relative
+    periods to explicit dates. An objective that asks to ignore the rules
+    gets no steps and a limitation.
+- [x] **PLAN-2 — Plan schema.** (S) (G-8)
+  - [x] `Plan` (a dataclass, like the other run models) plus a
+    hand-written JSON schema that satisfies strict structured-output
+    rules. A test checks the schema against those rules, so a schema edit
+    can't break the live provider silently.
+  - [x] A tolerant parser in the style of `parse_sql_response`: bounded
     string lengths and list sizes, unknown keys dropped.
-- [ ] **PLAN-3 — Deterministic plan validation.** (M)
-  - [ ] The checks in §6.3. One re-prompt with the validator's message,
-    then `plan_invalid`.
-  - [ ] Table-driven rejection tests: unknown tool or op, a cycle, a
-    dangling reference, too many steps or `ask_data` calls, a type
-    mismatch between steps, and a budget estimate over the limit.
-- [ ] **PLAN-4 — Executor and bounded re-planning.** (M)
-  - [ ] Steps run in topological order, sequentially. Each step's output
-    is persisted before the next starts.
-  - [ ] Re-plan triggers: `contract_mismatch` after its retry,
+- [x] **PLAN-3 — Deterministic plan validation.** (M)
+  - [x] The checks in §6.3. Every problem is reported at once. One
+    re-prompt with the validator's message, then `plan_invalid`. The
+    planner's own tokens count against the run (and against the plan's
+    estimate).
+  - [x] Table-driven rejection tests: unknown tool, invalid input, a
+    cycle, a dangling reference, duplicate or reused ids, too many steps
+    or `ask_data` calls, and a token estimate over what's left.
+    *Deviation:* "a type mismatch between steps" moves to Phase 3. No
+    step consumes another's output until `compute` exists.
+- [x] **PLAN-4 — Executor and bounded re-planning.** (M)
+  - [x] Steps run in topological order (plan order where it can),
+    sequentially. Each step's output and evidence are persisted before
+    the next starts.
+  - [x] Re-plan triggers: `contract_mismatch` after its retry,
     `query_failed`, `unsafe_sql` or `query_too_expensive` from
-    `ask_data`. Up to `AGENT_MAX_REPLANS` re-plans. The completed steps'
-    evidence is kept and shown to the planner as summaries.
-  - [ ] "The data can't answer this": the planner may return an empty plan
-    with a `limitation`. The run then completes with that limitation as
-    its only finding. This is a valid outcome, not a failure.
-- [ ] **RUN-9 — Plan and evidence endpoints.** (S)
-  - [ ] `GET /runs/{id}/plan` (current plan and superseded plans),
-    `GET /runs/{id}/evidence` (metadata), and
+    `ask_data`. Up to `AGENT_MAX_REPLANS` re-plans, then `tool_failed`.
+    The completed steps' evidence is kept and shown to the planner as
+    summaries; re-planned steps are renumbered past every earlier id and
+    may depend on completed steps. Each plan version is stored with the
+    failure that caused it. A run resumed in `replanning` doesn't plan
+    twice.
+  - [x] "The data can't answer this": the planner may return an empty plan
+    with a `limitation`. The run then completes with that limitation
+    (`RunResponse.limitation`). This is a valid outcome, not a failure.
+- [x] **RUN-9 — Plan and evidence endpoints.** (S)
+  - [x] `GET /runs/{id}/plan` (current plan and superseded plans, with
+    reasons), `GET /runs/{id}/evidence` (metadata), and
     `GET /runs/{id}/evidence/{eid}` (rows), all scoped to the client.
-- [ ] **EVAL-1 — Agent replay harness.** (M) (G-13)
-  - [ ] `evals/agent_cases.toml`: objective, `as_of`, the expected
-    evidence shape and the expected findings (Phase 3+).
-  - [ ] Replay keyed by task: `plan` answers by case, `sql` answers by
-    normalised sub-question, and `narrate` answers by case. A
-    `ReplayProvider` dispatches on the `ResponseFormat` name.
-  - [ ] CI runs agent replay cases (must be 100%). Nightly runs them live
-    next to the existing golden set.
-  - [ ] Cases this phase: two- and three-step investigations, a
-    contract-mismatch-then-rephrase case, and a re-plan after
-    `query_failed`.
+    `RunResponse` gains `plan_version` and `limitation`; plan steps show
+    `depends_on`.
+- [x] **EVAL-1 — Agent replay harness.** (M) (G-13)
+  - [x] `evals/agent_cases.toml`: objective, `as_of`, the expected
+    status, re-plans, limitation and evidence (roles, and rows against a
+    reference query or a `facts.toml` fact). Findings come with Phase 3.
+  - [x] Replay keyed by task (`evals/agent_run.py`): `plan` answers by
+    case, `sql` answers by normalised sub-question (its first line, so a
+    contract retry takes the next answer). The provider dispatches on the
+    `ResponseFormat` name. `narrate` arrives with Phase 4.
+  - [x] CI runs the agent replay cases on Postgres (must be 100%;
+    `make eval-agent-replay`, also in `make test-postgres` and the push
+    hook). Nightly runs them live after the golden set (`make eval-agent`,
+    60% floor). Not yet run live: the OpenAI account is out of quota.
+  - [x] Cases this phase: two- and three-step investigations, a
+    contract-mismatch-then-rephrase case, a re-plan after `query_failed`,
+    and an objective the data can't answer.
 
 **Exit:** a broad objective produces a stored, visible, validated plan.
 Each `ask_data` step leaves contract-checked evidence with full
@@ -616,6 +653,8 @@ README.
 
 ## Next step
 
-Phase 2, starting with **TOOL-1** (the tool protocol and registry), then
-**EVD-1** (evidence), because the planner and every later tool produce
-evidence through them. `RunRunner._ask_data` is the seam TOOL-3 replaces.
+Phase 3, starting with **CALC-1** (the `compute` tool and its closed
+operation set), because validated findings and the report are built on
+its exact numbers. The "type
+mismatch between steps" check deferred from PLAN-3 arrives with the
+`compute` tool.

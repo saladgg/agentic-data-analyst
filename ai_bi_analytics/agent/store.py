@@ -1,7 +1,8 @@
 """
 Run state (agent backlog RUN-2, RUN-3; decisions D-3, D-4, D-9).
 
-Runs, their steps and their event history live in the ``agent`` schema,
+Runs, their plans, steps, evidence and event history live in the
+``agent`` schema,
 reached through a role that can't read business data or the audit log
 (``example/agent_role.sql``). The tables are created by the Alembic
 migrations in ``agent/migrations`` (``python -m ai_bi_analytics.agent.migrate``);
@@ -32,6 +33,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     Column,
     Connection,
     Date,
@@ -50,6 +52,7 @@ from sqlalchemy import (
     case,
     func,
     insert,
+    literal,
     or_,
     select,
     update,
@@ -62,8 +65,10 @@ from ai_bi_analytics.agent.models import (
     ACTIVE,
     ASK_DATA,
     TERMINAL,
+    Evidence,
     Plan,
     PlanStep,
+    PlanVersion,
     Run,
     RunEvent,
     RunStatus,
@@ -72,7 +77,9 @@ from ai_bi_analytics.agent.models import (
     StepStatus,
     check_transition,
 )
+from ai_bi_analytics.agent.models import Column as EvidenceColumn
 from ai_bi_analytics.core.errors import (
+    EvidenceNotFoundError,
     IdempotencyConflictError,
     RunNotCancellableError,
     RunNotFoundError,
@@ -89,6 +96,8 @@ class AgentTables:
     runs: Table
     steps: Table
     events: Table
+    plans: Table
+    evidence: Table
 
 
 def agent_tables(schema: str | None) -> AgentTables:
@@ -113,6 +122,7 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("error_code", String(40)),
         Column("error_message", Text),
         Column("plan", Json),
+        Column("plan_version", Integer, nullable=False, server_default="0"),
         Column("input_tokens", Integer, nullable=False),
         Column("output_tokens", Integer, nullable=False),
         Column("ask_data_calls", Integer, nullable=False),
@@ -164,7 +174,52 @@ def agent_tables(schema: str | None) -> AgentTables:
         ),
         Index("run_events_run_id_idx", "run_id", "id"),
     )
-    return AgentTables(metadata, runs, steps, events)
+    # Every plan a run had (RUN-9). Insert-only: a trigger refuses UPDATE
+    # and DELETE (migration 0002).
+    plans = Table(
+        "plans",
+        metadata,
+        Column("run_id", String(36), nullable=False),
+        Column("version", Integer, nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("plan", Json, nullable=False),
+        Column("reason", Text),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        PrimaryKeyConstraint("run_id", "version", name="plans_pkey"),
+        ForeignKeyConstraint(
+            ["run_id"], [f"{prefix}runs.id"], name="plans_run_id_fkey"
+        ),
+    )
+    # Query results a run relied on (EVD-1), immutable like plans.
+    evidence = Table(
+        "evidence",
+        metadata,
+        Column("id", String(36), primary_key=True),
+        Column("run_id", String(36), nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("step_id", String(16), nullable=False),
+        Column("kind", String(20), nullable=False),
+        Column("question", Text, nullable=False),
+        Column("sql", Text, nullable=False),
+        Column("assumptions", Json, nullable=False),
+        Column("columns", Json, nullable=False),
+        Column("roles", Json, nullable=False),
+        Column("rows", Json, nullable=False),
+        Column("row_count", Integer, nullable=False),
+        Column("truncated", Boolean, nullable=False),
+        Column("source", String(16), nullable=False),
+        Column("executed_at", DateTime(timezone=True), nullable=False),
+        Column("scope_fingerprint", String(64), nullable=False),
+        Column("context_fingerprint", String(64), nullable=False),
+        Column("sql_model", String(128)),
+        Column("size_bytes", Integer, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        ForeignKeyConstraint(
+            ["run_id"], [f"{prefix}runs.id"], name="evidence_run_id_fkey"
+        ),
+        Index("evidence_run_id_idx", "run_id", "created_at"),
+    )
+    return AgentTables(metadata, runs, steps, events, plans, evidence)
 
 
 def _utcnow() -> datetime:
@@ -282,6 +337,7 @@ class RunStore:
                 output_tokens=0,
                 ask_data_calls=0,
                 steps_completed=0,
+                plan_version=0,
                 lease_expiries=0,
                 trace_context=new.trace_context or {},
             )
@@ -333,6 +389,63 @@ class RunStore:
                 .limit(limit)
             ).mappings()
             return [_event(row) for row in rows]
+
+    def list_plans(self, client_id: str, run_id: str) -> list[PlanVersion]:
+        """Every plan the run had, oldest first."""
+        plans = self.tables.plans
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            rows = conn.execute(
+                select(plans)
+                .where(plans.c.run_id == run_id, plans.c.client_id == client_id)
+                .order_by(plans.c.version)
+            ).mappings()
+            return [
+                PlanVersion(
+                    version=row["version"],
+                    plan=Plan.from_json(row["plan"]),
+                    created_at=aware(row["created_at"]),  # type: ignore[arg-type]
+                    reason=row["reason"],
+                )
+                for row in rows
+            ]
+
+    def list_evidence(self, client_id: str, run_id: str) -> list[Evidence]:
+        """The run's evidence, oldest first, without rows."""
+        table = self.tables.evidence
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            columns = [c for c in table.c if c.name != "rows"]
+            rows = conn.execute(
+                select(*columns, literal(None, JSON).label("rows"))
+                .where(table.c.run_id == run_id, table.c.client_id == client_id)
+                .order_by(table.c.created_at, table.c.id)
+            ).mappings()
+            return [_evidence(row) for row in rows]
+
+    def get_evidence(self, client_id: str, run_id: str, evidence_id: str) -> Evidence:
+        """
+        Raises:
+            RunNotFoundError: unknown run, or another client's.
+            EvidenceNotFoundError: no such evidence in this run.
+        """
+        table = self.tables.evidence
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            row = (
+                conn.execute(
+                    select(table).where(
+                        table.c.id == evidence_id,
+                        table.c.run_id == run_id,
+                        table.c.client_id == client_id,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if row is None:
+            raise EvidenceNotFoundError()
+        return _evidence(row)
 
     def request_cancel(self, client_id: str, run_id: str) -> Run:
         """
@@ -502,19 +615,140 @@ class RunStore:
             self._event(conn, run.id, run.client_id, "status", payload, now)
             return self._load(conn, run.id, run.client_id)
 
-    def save_plan(self, run: Run, plan: Plan, owner: str) -> Run:
+    def save_plan(
+        self,
+        run: Run,
+        plan: Plan,
+        owner: str,
+        *,
+        reason: str | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> Run:
+        """
+        Makes ``plan`` the run's current plan, as the next version, and
+        charges the planner's tokens to the run.
+        """
+        runs = self.tables.runs
         now = self.clock()
+        version = run.plan_version + 1
         with self.engine.begin() as conn:
-            self._update_held(conn, run, owner, plan=plan.to_json(), updated_at=now)
-            self._event(
+            self._update_held(
                 conn,
-                run.id,
-                run.client_id,
-                "plan",
-                {"steps": [{"id": s.id, "tool": s.tool} for s in plan.steps]},
-                now,
+                run,
+                owner,
+                plan=plan.to_json(),
+                plan_version=version,
+                input_tokens=runs.c.input_tokens + input_tokens,
+                output_tokens=runs.c.output_tokens + output_tokens,
+                updated_at=now,
+            )
+            conn.execute(
+                insert(self.tables.plans).values(
+                    run_id=run.id,
+                    version=version,
+                    client_id=run.client_id,
+                    plan=plan.to_json(),
+                    reason=reason,
+                    created_at=now,
+                )
+            )
+            payload: dict[str, Any] = {
+                "version": version,
+                "steps": [{"id": s.id, "tool": s.tool} for s in plan.steps],
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+            }
+            if plan.limitation is not None:
+                payload["limitation"] = True
+            self._event(conn, run.id, run.client_id, "plan", payload, now)
+            return self._load(conn, run.id, run.client_id)
+
+    def add_usage(
+        self, run: Run, owner: str, *, input_tokens: int, output_tokens: int
+    ) -> Run:
+        """Charges LLM spend outside a step (a planner call that failed)."""
+        runs = self.tables.runs
+        with self.engine.begin() as conn:
+            self._update_held(
+                conn,
+                run,
+                owner,
+                input_tokens=runs.c.input_tokens + input_tokens,
+                output_tokens=runs.c.output_tokens + output_tokens,
+                updated_at=self.clock(),
             )
             return self._load(conn, run.id, run.client_id)
+
+    def add_evidence(
+        self, run: Run, owner: str, evidence: Evidence, *, max_run_bytes: int
+    ) -> bool:
+        """
+        Stores ``evidence``. False, and nothing stored, when it would take
+        the run's evidence past ``max_run_bytes``.
+        """
+        table = self.tables.evidence
+        with self.engine.begin() as conn:
+            self._update_held(conn, run, owner, updated_at=self.clock())
+            used = conn.execute(
+                select(func.coalesce(func.sum(table.c.size_bytes), 0)).where(
+                    table.c.run_id == run.id
+                )
+            ).scalar_one()
+            if used + evidence.size_bytes > max_run_bytes:
+                return False
+            conn.execute(
+                insert(table).values(
+                    id=evidence.id,
+                    run_id=run.id,
+                    client_id=run.client_id,
+                    step_id=evidence.step_id,
+                    kind="query_result",
+                    question=evidence.question,
+                    sql=evidence.sql,
+                    assumptions=list(evidence.assumptions),
+                    columns=[
+                        {"name": c.name, "type": c.type} for c in evidence.columns
+                    ],
+                    roles=dict(evidence.roles),
+                    rows=list(evidence.rows),
+                    row_count=evidence.row_count,
+                    truncated=evidence.truncated,
+                    source=evidence.source,
+                    executed_at=evidence.executed_at,
+                    scope_fingerprint=evidence.scope_fingerprint,
+                    context_fingerprint=evidence.context_fingerprint,
+                    sql_model=evidence.sql_model,
+                    size_bytes=evidence.size_bytes,
+                    created_at=evidence.created_at,
+                )
+            )
+            return True
+
+    def run_evidence(self, run: Run) -> list[Evidence]:
+        """The run's evidence, oldest first (runner side: for re-planning)."""
+        table = self.tables.evidence
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(table)
+                .where(table.c.run_id == run.id)
+                .order_by(table.c.created_at, table.c.id)
+            ).mappings()
+            return [_evidence(row) for row in rows]
+
+    def failed_steps(self, run: Run) -> list[Step]:
+        """The run's failed steps, oldest first (runner side: for re-planning)."""
+        steps = self.tables.steps
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(steps)
+                .where(
+                    steps.c.run_id == run.id,
+                    steps.c.status == StepStatus.FAILED.value,
+                )
+                .order_by(steps.c.started_at)
+            ).mappings()
+            return [_step(row) for row in rows]
 
     def start_step(self, run: Run, step: PlanStep, position: int, owner: str) -> None:
         """Records a step as running (again, if a crashed attempt left it so)."""
@@ -678,6 +912,7 @@ def _run(row: RowMapping) -> Run:
         error_code=row["error_code"],
         error_message=row["error_message"],
         plan=Plan.from_json(row["plan"]) if row["plan"] else None,
+        plan_version=row["plan_version"],
         usage=RunUsage(
             input_tokens=row["input_tokens"],
             output_tokens=row["output_tokens"],
@@ -716,4 +951,28 @@ def _event(row: RowMapping) -> RunEvent:
         at=aware(row["at"]),  # type: ignore[arg-type]
         type=row["type"],
         payload=dict(row["payload"]),
+    )
+
+
+def _evidence(row: RowMapping) -> Evidence:
+    return Evidence(
+        id=row["id"],
+        run_id=row["run_id"],
+        client_id=row["client_id"],
+        step_id=row["step_id"],
+        question=row["question"],
+        sql=row["sql"],
+        assumptions=tuple(row["assumptions"]),
+        columns=tuple(EvidenceColumn(c["name"], c["type"]) for c in row["columns"]),
+        rows=tuple(row["rows"] or ()),
+        row_count=row["row_count"],
+        truncated=bool(row["truncated"]),
+        source=row["source"],
+        executed_at=aware(row["executed_at"]),  # type: ignore[arg-type]
+        scope_fingerprint=row["scope_fingerprint"],
+        context_fingerprint=row["context_fingerprint"],
+        sql_model=row["sql_model"],
+        size_bytes=row["size_bytes"],
+        created_at=aware(row["created_at"]),  # type: ignore[arg-type]
+        roles=dict(row["roles"]),
     )

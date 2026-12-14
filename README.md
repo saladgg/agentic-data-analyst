@@ -127,7 +127,7 @@ A filter is applied by rewriting every reference to the table in the executed SQ
 - **Errors:** every error, including 401, 404, 429 and validation errors, has the same `{detail, code, request_id}` body, and OpenAPI documents it.
 
 ### Evaluation harness
-[`evals/`](evals/README.md) runs golden questions through the real pipeline against a seeded shop database and scores the returned rows, not the SQL text. CI runs it on every PR with recorded model answers (deterministic, must score 100%); a nightly workflow runs it against the real model. `--self-correction-attempts 0` and `--no-semantic-context` measure what those features are worth.
+[`evals/`](evals/README.md) runs golden questions through the real pipeline against a seeded shop database and scores the returned rows, not the SQL text. CI runs it on every PR with recorded model answers (deterministic, must score 100%); a nightly workflow runs it against the real model. `--self-correction-attempts 0` and `--no-semantic-context` measure what those features are worth. Agent cases (`evals/agent_cases.toml`) run whole analysis runs the same way, with recorded plans and SQL in CI.
 
 ### Task-level LLM interface
 SQL generation asks the model for JSON against a strict schema: the query, the tables it used, and any assumptions it made about an ambiguous question. The assumptions are returned to the client. SQL generation and explanation each have their own model and output cap (`LLM_SQL_*`, `LLM_EXPLAIN_*`). One SDK client per process carries a timeout (`LLM_TIMEOUT_SECONDS`) and bounded retries (`LLM_MAX_RETRIES`), and token usage is logged per query. Providers register by name, so another backend is one class away ([docs/architecture.md](docs/architecture.md#llm-layer)).
@@ -477,7 +477,7 @@ make hooks-run       # run every hook against all files
 Hooks catch locally what CI would fail on ([`.pre-commit-config.yaml`](.pre-commit-config.yaml)):
 
 - **On commit** (changed files, a few seconds): file hygiene, private-key detection, gitleaks, actionlint for workflows, and ruff format, ruff lint and mypy from the project venv (so they can't drift from CI's versions).
-- **On push** (under a minute): the full test suite with the 100% coverage gate, run with `SKIP_DOTENV=1` and CI's environment so your local `.env` can't make the result differ; `make test-postgres`, which runs the role scripts, the integration suite (no skips allowed) and eval replay on a throwaway `postgres:18` (Docker; skipped with a note without it); `make wheel-smoke`; and `make audit` when `uv.lock` or `pyproject.toml` changed.
+- **On push** (under a minute): the full test suite with the 100% coverage gate, run with `SKIP_DOTENV=1` and CI's environment so your local `.env` can't make the result differ; `make test-postgres`, which runs the role scripts, the integration suite (no skips allowed) and both eval replays (golden questions, agent cases) on a throwaway `postgres:18` (Docker; skipped with a note without it); `make wheel-smoke`; and `make audit` when `uv.lock` or `pyproject.toml` changed.
 - Only CI's Docker image build and Trivy scan have no local hook. Since CI runs only on PRs, install the hooks so a failure shows up before you push.
 
 To bypass the hooks in an emergency, use `git commit --no-verify` or `git push --no-verify`. CI still runs everything.

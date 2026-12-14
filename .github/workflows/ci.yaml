@@ -126,6 +126,14 @@ jobs:
           EVAL_DATABASE_URL: ${{ env.TEST_POSTGRES_OWNER_URL }}
         run: make eval-replay
 
+      - name: Agent evaluation (recorded plans and answers, Postgres)
+        # Analysis runs end to end (evals/agent_cases.toml): planner, tools,
+        # result contract, evidence and re-planning, with recorded model
+        # answers. Must score 100%.
+        env:
+          EVAL_DATABASE_URL: ${{ env.TEST_POSTGRES_OWNER_URL }}
+        run: make eval-agent-replay
+
       - name: Upload coverage (Coveralls)
         # Non-blocking: the 100% gate above is the real check. Needs the
         # repository enabled on coveralls.io.

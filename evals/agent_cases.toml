@@ -1,0 +1,235 @@
+# Agent cases for the evaluation harness (agent backlog EVAL-1):
+# `python -m evals.agent_run`, `make eval-agent-replay`.
+#
+# Each case is an objective and an `as_of`, run as a real analysis run.
+# What it checks:
+#   status      the run's final status (default "completed")
+#   replans     how many times it re-planned (default 0)
+#   limitation  whether the plan reported what the data can't answer
+#   evidence    one entry per evidence row the run kept, in order: the
+#               roles its columns must play, and a reference query
+#               (`sql`, or a `fact` from facts.toml) whose rows it must
+#               match (same scoring as golden.toml).
+#
+# Replay recordings (ignored with --provider live):
+#   plans  the planner's answers, one per planner call, in order. TOML has
+#          no null: leave out a key the model would have set to null.
+#   sql    SQL-generation answers per sub-question (matched on its first
+#          line, case and spacing ignored), in order: a self-correction or
+#          contract retry takes the next one.
+#
+# Runs on Postgres (the SQL guard writes the queries in its dialect).
+
+# --- Two questions, answered in one plan ------------------------------------
+[[cases]]
+id = "h2_decline_country_and_category"
+objective = "Which country's completed revenue declined most in the second half of 2025, and how did product categories do?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Compare monthly completed revenue by country and by category, July to December 2025."
+assumptions = ["Revenue is quantity times unit price on completed orders."]
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "ask_data", question = "Completed revenue per product category per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "category", measure = "revenue" }, depends_on = [] },
+]
+
+[cases.sql]
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+"Completed revenue per product category per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM products p JOIN order_items oi ON oi.product_id = p.id
+JOIN orders o ON o.id = oi.order_id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM products p JOIN order_items oi ON oi.product_id = p.id
+JOIN orders o ON o.id = oi.order_id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+# --- Three steps: the scope first, then two dependent questions ---------------
+[[cases]]
+id = "scope_then_revenue_and_orders"
+objective = "How did revenue and the number of completed orders per country develop over 2025?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Monthly completed revenue and completed order counts per country in 2025."
+assumptions = ["2025 means 2025-01-01 to 2025-12-31."]
+steps = [
+  { id = "s1", tool = "describe_scope", expects = {}, depends_on = [] },
+  { id = "s2", tool = "ask_data", question = "Completed revenue per country per month in 2025", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = ["s1"] },
+  { id = "s3", tool = "ask_data", question = "Number of completed orders per country per month in 2025", expects = { period = "month", segment = "country", measure = "orders" }, depends_on = ["s1"] },
+]
+
+[cases.sql]
+"Completed revenue per country per month in 2025" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+"Number of completed orders per country per month in 2025" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       COUNT(o.id) AS orders
+FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE o.status = 'completed'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+fact = "revenue_by_country_month"
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       COUNT(o.id) AS orders
+FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE o.status = 'completed'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+# --- The first answer has the wrong shape; the rephrased question fixes it ----
+[[cases]]
+id = "contract_mismatch_then_rephrase"
+objective = "Show monthly completed revenue per country for the second half of 2025."
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Monthly completed revenue per country, July to December 2025."
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+]
+
+[cases.sql]
+# First answer: one row per order line, not per (country, month).
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = [
+"""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       oi.quantity * oi.unit_price AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+""",
+"""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+""",
+]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+# --- The first plan's query keeps failing; the re-plan asks differently --------
+[[cases]]
+id = "replan_after_query_failed"
+objective = "Which region's completed revenue declined most in the second half of 2025?"
+as_of = "2025-12-31"
+replans = 1
+
+[[cases.plans]]
+objective_restated = "Monthly completed revenue per region, July to December 2025."
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per region per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "region", measure = "revenue" }, depends_on = [] },
+]
+
+[[cases.plans]]
+objective_restated = "There is no region column; use country, the closest dimension."
+assumptions = ["Region is read as country: the data has no region."]
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+]
+
+[cases.sql]
+# Both attempts (the first and its self-correction) use a column that
+# doesn't exist, so the step fails with query_failed.
+"Completed revenue per region per month from 2025-07-01 to 2025-12-31" = [
+"""
+SELECT c.region, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' GROUP BY c.region, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+""",
+"""
+SELECT c.sales_region, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' GROUP BY c.sales_region, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+""",
+]
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+# --- The data can't answer it: no steps, a limitation, still completed --------
+[[cases]]
+id = "limitation_no_marketing_data"
+objective = "What return on ad spend did our marketing campaigns achieve in 2025?"
+as_of = "2025-12-31"
+limitation = true
+
+[[cases.plans]]
+objective_restated = "Return on ad spend per marketing campaign in 2025."
+limitation = "The data has orders, customers and products, but no marketing campaigns or ad spend."
+steps = []

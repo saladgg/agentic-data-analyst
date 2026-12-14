@@ -7,9 +7,10 @@ Two layers:
   register by name (``register_provider``) and ``LLM_PROVIDER`` selects
   one. A provider owns one SDK client (and its HTTP pool) for the life of
   the process, with a request timeout and bounded retries.
-- ``LLMClient``: the tasks the pipeline needs, ``generate_sql`` (structured
-  output) and ``explain``, each with its own model and token cap. Both
-  return the provider's token usage.
+- ``LLMClient``: the tasks, each with its own model and token cap:
+  ``generate_sql`` (structured output) and ``explain`` for the pipeline,
+  ``plan`` for the analysis planner. All return the provider's token
+  usage.
 """
 
 import logging
@@ -311,6 +312,22 @@ class LLMClient:
             max_tokens=self._cfg.llm_explain_max_tokens,
         )
         return Explanation(completion.text, completion.usage)
+
+    def plan(
+        self, *, system: str, prompt: str, response_format: ResponseFormat
+    ) -> Completion:
+        """
+        The analysis planner's call (agent backlog PLAN-1). The agent owns
+        the rules, prompt and schema (agent/planner.py); this owns the
+        model and the token cap.
+        """
+        return self.provider.complete(
+            system=system,
+            prompt=prompt,
+            model=self._cfg.llm_plan_model,
+            max_tokens=self._cfg.llm_plan_max_tokens,
+            response_format=response_format,
+        )
 
     def close(self) -> None:
         self.provider.close()

@@ -1,5 +1,5 @@
 """
-Analysis runs (agent backlog RUN-7). Mounted under /api/v1 only when
+Analysis runs (agent backlog RUN-7, RUN-9). Mounted under /api/v1 only when
 AGENT_ENABLED.
 
 Submitting and cancelling count against the client's rate limit. Reading a
@@ -29,6 +29,11 @@ from ai_bi_analytics.schemas.runs import (
     AnalysisRequest,
     EventListResponse,
     EventOut,
+    EvidenceDetail,
+    EvidenceListResponse,
+    EvidenceOut,
+    PlanHistoryResponse,
+    PlanOut,
     RunListResponse,
     RunResponse,
     StepListResponse,
@@ -117,9 +122,50 @@ def get_steps(
     principal: Principal = Depends(verify_api_key),
     agent: AgentServices = Depends(get_agent),
 ) -> StepListResponse:
-    """Each executed step with its output (for ask_data, the query result)."""
+    """Each executed step with its output (ask_data: points at its evidence)."""
     steps = agent.store.list_steps(principal.client_id, str(run_id))
     return StepListResponse(steps=[StepOut.from_step(s) for s in steps])
+
+
+@router.get("/runs/{run_id}/plan", response_model=PlanHistoryResponse)
+def get_plan(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> PlanHistoryResponse:
+    """The current plan and the ones re-planning replaced."""
+    versions = agent.store.list_plans(principal.client_id, str(run_id))
+    plans = [PlanOut.from_version(v) for v in versions]
+    return PlanHistoryResponse(
+        current=plans[-1] if plans else None, superseded=plans[:-1]
+    )
+
+
+@router.get("/runs/{run_id}/evidence", response_model=EvidenceListResponse)
+def list_evidence(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> EvidenceListResponse:
+    """The query results the run relied on, with provenance (no rows)."""
+    evidence = agent.store.list_evidence(principal.client_id, str(run_id))
+    return EvidenceListResponse(
+        evidence=[EvidenceOut.from_evidence(e) for e in evidence]
+    )
+
+
+@router.get("/runs/{run_id}/evidence/{evidence_id}", response_model=EvidenceDetail)
+def get_evidence(
+    run_id: uuid.UUID,
+    evidence_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> EvidenceDetail:
+    """One query result, with its rows."""
+    evidence = agent.store.get_evidence(
+        principal.client_id, str(run_id), str(evidence_id)
+    )
+    return EvidenceDetail.from_evidence(evidence)
 
 
 @router.get("/runs/{run_id}/events", response_model=EventListResponse)

@@ -3,6 +3,8 @@ Request and response schemas for natural-language querying.
 """
 
 import re
+from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -103,6 +105,11 @@ class QueryResponse(BaseModel):
         next_cursor (str | None): Fetches the next page (POST it to
             /api/query/next); null on the last page. Valid for
             CURSOR_TTL_SECONDS, for the client it was issued to.
+        source (str | None): Where the rows came from: ``llm`` (generated
+            and run now), ``cache`` (an earlier identical answer) or
+            ``page`` (a cursor).
+        executed_at (datetime | None): When the query that produced the
+            rows ran; for a cached answer, when it originally ran.
     """
 
     sql: str
@@ -112,3 +119,5 @@ class QueryResponse(BaseModel):
     explanation: str | None
     assumptions: list[str] = Field(default_factory=list)
     next_cursor: str | None = None
+    source: Literal["llm", "cache", "page"] | None = None
+    executed_at: datetime | None = None

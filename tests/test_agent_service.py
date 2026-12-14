@@ -51,7 +51,7 @@ def test_migrations_match_the_store_tables(tmp_path):
         )
 
     assert diff == []
-    assert migrate.current(engine, None) == "0001_runs"
+    assert migrate.current(engine, None) == "0002_plans_evidence"
     migrate.downgrade(engine, None, "base")
     assert migrate.current(engine, None) is None
     engine.dispose()
@@ -67,8 +67,8 @@ def test_migrate_cli(tmp_path, monkeypatch, capsys):
 
     lines = capsys.readouterr().out.splitlines()
     assert lines == [
-        "agent schema at revision: 0001_runs",
-        "agent schema at revision: 0001_runs",
+        "agent schema at revision: 0002_plans_evidence",
+        "agent schema at revision: 0002_plans_evidence",
         "agent schema at revision: None",
     ]
 

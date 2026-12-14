@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Postgres half of CI's test job, locally: a throwaway postgres:18, the
 # three shipped role scripts (as ci.yaml runs them), the integration suite
-# (which must not skip) and the evaluation harness on recorded answers.
+# (which must not skip) and both evaluation harnesses (golden questions,
+# agent cases) on recorded answers.
 #
 #   make test-postgres          (also the pre-push hook `postgres`)
 #
@@ -67,3 +68,4 @@ if grep -q "skipped" "$out"; then
 fi
 
 EVAL_DATABASE_URL="$TEST_POSTGRES_OWNER_URL" make eval-replay
+EVAL_DATABASE_URL="$TEST_POSTGRES_OWNER_URL" make eval-agent-replay

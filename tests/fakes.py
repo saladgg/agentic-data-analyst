@@ -3,6 +3,7 @@ In-memory stand-ins for the app's external clients.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from ai_bi_analytics.services.llm_client import Completion, LLMUsage, ResponseFormat
@@ -11,18 +12,49 @@ DEFAULT_SQL = "SELECT * FROM products;"
 DEFAULT_EXPLANATION = "Fake explanation."
 
 
+_OBJECTIVE = re.compile(r"<objective>\n(.*?)\n</objective>", re.DOTALL)
+
+
+def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
+    """A planner answer; each step needs ``question`` (or None) at least."""
+    return json.dumps(
+        {
+            "objective_restated": extra.get("objective_restated", "restated"),
+            "assumptions": extra.get("assumptions", []),
+            "limitation": limitation,
+            "steps": [
+                {
+                    "id": step.get("id", f"s{i}"),
+                    "tool": step.get("tool", "ask_data"),
+                    "question": step.get("question"),
+                    "expects": {
+                        "period": None,
+                        "segment": None,
+                        "measure": None,
+                        **step.get("expects", {}),
+                    },
+                    "depends_on": step.get("depends_on", []),
+                }
+                for i, step in enumerate(steps, 1)
+            ],
+        }
+    )
+
+
 @dataclass
 class FakeProvider:
     """
-    A ``ChatProvider`` that answers SQL-generation requests (the ones with
-    a response format) with ``sql`` and everything else with
-    ``explanation``. ``sql`` is sent as-is: plain SQL exercises the
-    fallback parser, a JSON string the structured-output path. Every call
-    is recorded.
+    A ``ChatProvider``: SQL-generation requests (response format
+    ``sql_query``) get ``sql``, planner requests (``analysis_plan``) get
+    the next of ``plans`` (by default: ask the objective as one question),
+    and everything else gets ``explanation``. ``sql`` is sent as-is: plain
+    SQL exercises the fallback parser, a JSON string the structured-output
+    path. Every call is recorded.
     """
 
     sql: str = DEFAULT_SQL
     explanation: str = DEFAULT_EXPLANATION
+    plans: list[str] = field(default_factory=list)
     usage: LLMUsage = field(default_factory=lambda: LLMUsage(10, 5))
     calls: list[dict] = field(default_factory=list)
     closed: bool = False
@@ -46,8 +78,18 @@ class FakeProvider:
                 "response_format": response_format,
             }
         )
-        text = self.sql if response_format is not None else self.explanation
+        if response_format is None:
+            text = self.explanation
+        elif response_format.name == "analysis_plan":
+            text = self.plans.pop(0) if self.plans else self._echo_plan(prompt)
+        else:
+            text = self.sql
         return Completion(text, self.usage)
+
+    @staticmethod
+    def _echo_plan(prompt: str) -> str:
+        match = _OBJECTIVE.search(prompt)
+        return plan_json({"question": match.group(1) if match else "?"})
 
     def close(self) -> None:
         self.closed = True
@@ -61,9 +103,20 @@ class FakeProvider:
             }
         )
 
+    def _named(self, name: str) -> list[dict]:
+        return [
+            c
+            for c in self.calls
+            if c["response_format"] is not None and c["response_format"].name == name
+        ]
+
     @property
     def sql_calls(self) -> list[dict]:
-        return [c for c in self.calls if c["response_format"] is not None]
+        return self._named("sql_query")
+
+    @property
+    def plan_calls(self) -> list[dict]:
+        return self._named("analysis_plan")
 
     @property
     def explain_calls(self) -> list[dict]:

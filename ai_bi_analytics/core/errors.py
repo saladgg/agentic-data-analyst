@@ -96,6 +96,14 @@ class RunNotFoundError(AppError):
     default_message = "No such run."
 
 
+class EvidenceNotFoundError(AppError):
+    """No such evidence in this run."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "evidence_not_found"
+    default_message = "No such evidence in this run."
+
+
 class RunNotCancellableError(AppError):
     status_code = status.HTTP_409_CONFLICT
     code = "run_not_cancellable"

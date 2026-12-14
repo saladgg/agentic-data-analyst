@@ -17,6 +17,7 @@ database's read-only refusals are never retried.
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from opentelemetry import trace
 from pydantic import BaseModel, ValidationError
@@ -100,13 +101,26 @@ class RunRecord:
     usage: LLMUsage = field(default_factory=LLMUsage)
     row_count: int | None = None
     truncated: bool | None = None
+    # Provenance, for evidence (agent backlog EVD-1, EVD-2): what the
+    # answer was computed against, when, and by which model.
+    scope_fingerprint: str | None = None
+    context_fingerprint: str | None = None
+    executed_at: datetime | None = None
+    sql_model: str | None = None
 
 
 class CachedAnswer(BaseModel):
-    """A cache entry: the response, plus the uncapped SQL for pagination."""
+    """
+    A cache entry: the response, the uncapped SQL for pagination, and when
+    and by which model the result was computed. An entry without
+    ``executed_at`` (an older version's) fails validation and is a miss:
+    a cached result must say how old it is.
+    """
 
     response: QueryResponse
     base_sql: str
+    executed_at: datetime
+    sql_model: str | None = None
 
 
 class QueryPipeline:
@@ -135,7 +149,7 @@ class QueryPipeline:
         self.cursors = cursors
         self.access = access
 
-    def _scope(self, db: Session, client_id: str) -> QueryScope:
+    def scope(self, db: Session, client_id: str) -> QueryScope:
         """The client's query scope (audit FEAT-7): the global one, narrowed."""
         with tracer.start_as_current_span("query.scope"):
             scope = self.schema.get(db)
@@ -186,7 +200,9 @@ class QueryPipeline:
     ) -> QueryResponse:
         client = {"client_id": client_id}
         page_size = limit or self._cfg.max_result_rows
-        scope = self._scope(db, client_id)
+        scope = self.scope(db, client_id)
+        record.scope_fingerprint = scope.fingerprint
+        record.context_fingerprint = self.context.fingerprint
 
         with tracer.start_as_current_span("query.cache_lookup") as span:
             cache_key = self.cache.key(
@@ -197,6 +213,7 @@ class QueryPipeline:
         if cached is not None:
             metrics.queries.add(1, {**client, "source": "cache"})
             record.source = "cache"
+            record.executed_at, record.sql_model = cached.executed_at, cached.sql_model
             response = self._complete_cached(
                 cached, question, cache_key, explain, client_id, record
             )
@@ -204,6 +221,8 @@ class QueryPipeline:
             record.truncated = response.truncated
             return response.model_copy(
                 update={
+                    "source": "cache",
+                    "executed_at": cached.executed_at,
                     "next_cursor": self._next_cursor(
                         cached.base_sql,
                         response.truncated,
@@ -211,7 +230,7 @@ class QueryPipeline:
                         page_size,
                         scope,
                         client_id,
-                    )
+                    ),
                 }
             )
 
@@ -253,13 +272,18 @@ class QueryPipeline:
             truncated=result.truncated,
             explanation=explanation,
             assumptions=list(generated.assumptions),
+            source="llm",
+            executed_at=record.executed_at,
         )
         # Cached without a cursor: cursors are per client and expire.
         self.cache.set(
             cache_key,
-            CachedAnswer(response=response, base_sql=answer.base_sql).model_dump(
-                mode="json"
-            ),
+            CachedAnswer(
+                response=response.model_copy(update={"source": None}),
+                base_sql=answer.base_sql,
+                executed_at=record.executed_at,
+                sql_model=record.sql_model,
+            ).model_dump(mode="json"),
         )
         return response.model_copy(
             update={
@@ -293,7 +317,8 @@ class QueryPipeline:
         record = record if record is not None else RunRecord()
         record.source = "page"
         cursor = self._signer.parse(token, client_id)
-        scope = self._scope(db, client_id)
+        scope = self.scope(db, client_id)
+        record.scope_fingerprint = scope.fingerprint
         if cursor.scope_fingerprint != scope.fingerprint:
             raise InvalidCursorError(
                 "The data's schema changed since this cursor was issued. "
@@ -311,6 +336,7 @@ class QueryPipeline:
             result = self.executor.run(db, sql, max_rows=cursor.limit)
             span.set_attribute("aibi.query.rows", len(result.rows))
         record.row_count, record.truncated = len(result.rows), result.truncated
+        record.executed_at = datetime.now(UTC)
         metrics.queries.add(1, {"client_id": client_id, "source": "page"})
         return QueryResponse(
             sql=sql,
@@ -318,6 +344,8 @@ class QueryPipeline:
             row_count=len(result.rows),
             truncated=result.truncated,
             explanation=None,
+            source="page",
+            executed_at=record.executed_at,
             next_cursor=self._next_cursor(
                 cursor.sql,
                 result.truncated,
@@ -407,6 +435,8 @@ class QueryPipeline:
                 if attempt > 1:
                     metrics.query_corrections.add(1, {"outcome": "fixed"})
                 record.row_count, record.truncated = len(result.rows), result.truncated
+                record.executed_at = datetime.now(UTC)
+                record.sql_model = self._cfg.llm_sql_model
                 return Answer(generated, sql, base_sql, result, attempt)
 
             logger.info(
@@ -461,8 +491,6 @@ class QueryPipeline:
         completed = response.model_copy(update={"explanation": explained.text})
         self.cache.set(
             key,
-            CachedAnswer(response=completed, base_sql=cached.base_sql).model_dump(
-                mode="json"
-            ),
+            cached.model_copy(update={"response": completed}).model_dump(mode="json"),
         )
         return completed
