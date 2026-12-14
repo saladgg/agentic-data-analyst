@@ -1,0 +1,67 @@
+# Reference answers for the agent's analyses (agent backlog BASE-3, read
+# by EVAL-2). Like golden.toml, each fact is a reference query run on the
+# seeded shop: the expected answer is computed, never typed in.
+#
+# Keep the SQL portable (it also runs on SQLite in the unit tests).
+# Months come from CAST(order_date AS VARCHAR(10)), which is ISO
+# 'YYYY-MM-DD' on SQLite and under Postgres's default DateStyle.
+
+[[facts]]
+id = "revenue_by_country_month"
+description = "Completed revenue per country per month, 2025. Tanzania has no April row."
+sql = """
+SELECT c.country,
+       SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c
+JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+ORDER BY c.country, month
+"""
+
+[[facts]]
+id = "largest_decline_country_h2"
+description = "The country whose completed revenue fell most from July to December 2025, in percent."
+sql = """
+WITH h2 AS (
+  SELECT c.country,
+         SUM(CASE WHEN o.order_date >= '2025-07-01' AND o.order_date < '2025-08-01'
+                  THEN oi.quantity * oi.unit_price ELSE 0 END) AS jul,
+         SUM(CASE WHEN o.order_date >= '2025-12-01' AND o.order_date < '2026-01-01'
+                  THEN oi.quantity * oi.unit_price ELSE 0 END) AS dec
+  FROM customers c
+  JOIN orders o ON o.customer_id = c.id
+  JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'completed'
+  GROUP BY c.country
+)
+SELECT country, jul, dec, (dec - jul) * 100.0 / jul AS pct_change
+FROM h2
+ORDER BY pct_change
+LIMIT 1
+"""
+
+[[facts]]
+id = "top_growth_category_h2"
+description = "The category whose completed revenue grew most from July to December 2025, in percent."
+sql = """
+WITH h2 AS (
+  SELECT p.category,
+         SUM(CASE WHEN o.order_date >= '2025-07-01' AND o.order_date < '2025-08-01'
+                  THEN oi.quantity * oi.unit_price ELSE 0 END) AS jul,
+         SUM(CASE WHEN o.order_date >= '2025-12-01' AND o.order_date < '2026-01-01'
+                  THEN oi.quantity * oi.unit_price ELSE 0 END) AS dec
+  FROM products p
+  JOIN order_items oi ON oi.product_id = p.id
+  JOIN orders o ON o.id = oi.order_id
+  WHERE o.status = 'completed'
+  GROUP BY p.category
+)
+SELECT category, jul, dec, (dec - jul) * 100.0 / jul AS pct_change
+FROM h2
+WHERE jul > 0
+ORDER BY pct_change DESC
+LIMIT 1
+"""
