@@ -135,13 +135,8 @@ jobs:
           fail-on-error: false
 
       - name: Wheel smoke test (installs and imports from a clean venv)
-        env:
-          DATABASE_URL: sqlite://
-        run: |
-          uv build --wheel -o dist-smoke
-          uv venv /tmp/wheel-smoke
-          VIRTUAL_ENV=/tmp/wheel-smoke uv pip install dist-smoke/*.whl
-          cd /tmp && /tmp/wheel-smoke/bin/python -I -c "import ai_bi_analytics.main"
+        # The same script as the pre-push hook (scripts/wheel-smoke.sh).
+        run: make wheel-smoke
 
   docker-build:
     name: Docker image build & scan

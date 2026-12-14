@@ -28,6 +28,8 @@ help:
 	@echo "  make eval           Golden questions against the real model (also OPENAI_API_KEY)"
 	@echo "  make hooks-install  Install pre-commit + pre-push hooks (once per clone)"
 	@echo "  make hooks-run      Run every hook (both stages) on all files"
+	@echo "  make test-postgres  Integration tests + eval replay on a throwaway Postgres (Docker)"
+	@echo "  make wheel-smoke    Build the wheel and import it from a clean venv"
 	@echo "  make docker-build   Build Docker image"
 	@echo "  make docker-up      Run api + postgres + redis (image as built)"
 	@echo "  make docker-up-dev  Same, with the source mounted and auto-reload"
@@ -94,8 +96,18 @@ lint:
 test:
 	uv run pytest
 
-# What CI's test job runs, in the same order.
+# What CI's test job runs, in the same order. test-postgres and
+# wheel-smoke cover the rest of it (and run as pre-push hooks).
 check: format-check lint audit test
+
+# Integration tests + eval replay on a throwaway postgres:18 (needs Docker).
+.PHONY: test-postgres wheel-smoke
+test-postgres:
+	scripts/ci-postgres.sh
+
+# Build the wheel and import the app from a clean venv.
+wheel-smoke:
+	scripts/wheel-smoke.sh
 
 # Evaluation harness (evals/README.md). EVAL_DATABASE_URL must be a
 # writable database; the shop data is seeded into schema aibi_eval.
