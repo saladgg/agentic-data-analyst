@@ -1,6 +1,67 @@
 # CHANGELOG
 
 
+## v1.5.0 (2026-12-14)
+
+### Features
+
+- **agent**: Durable analysis runs (agentic data analyst phases 0–1)
+  ([#20](https://github.com/saladgg/ai-bi-analytics/pull/20),
+  [`e6b0e4e`](https://github.com/saladgg/ai-bi-analytics/commit/e6b0e4e6f46113e001294c4fd8d003bf8e3d6966))
+
+* docs: agentic data analyst design, backlog and decisions (phase 0)
+
+- docs/todos/02_agentic_data_analyst.md: review of the ChatGPT draft, reuse map, gaps G-1..G-15,
+  target design, invariants I-1..I-9 and the baseline (BASE-1; live-model numbers blocked on OpenAI
+  quota). - docs/todos/02_agentic_data_analyst_todos.md: phased backlog P0-P8. -
+  docs/architecture.md: decisions D-1..D-12 and the planned agent layer. -
+  agentic_data_analyst_todos.md: the original draft, kept for reference.
+
+* test(evals): seed a 12-month trend story with known answers (BASE-3)
+
+128 deterministic orders over 2025 with a planted story (Uganda declines -83.3% in H2, Home grows
+  +900%, a Tanzania gap in April) and cancelled or pending decoys that reverse it if a query forgets
+  the status filter. evals/facts.toml holds portable reference queries for it; all 14 golden cases
+  pass unchanged on SQLite and Postgres.
+
+* feat(agent): run model, state store and migrations (RUN-1, RUN-2)
+
+- agent/models.py: run and step states with a static transition table, usage, plans and events. -
+  agent/store.py: RunStore in SQLAlchemy Core (SQLite and Postgres). Every read is scoped by client;
+  idempotent creation, an active-runs cap, SKIP LOCKED leasing with heartbeats, and lease-guarded
+  writes. - Alembic migrations for the agent schema (0001_runs) and `python -m
+  ai_bi_analytics.agent.migrate`. - example/agent_role.sql + initdb script: ai_bi_agent may read and
+  write agent.* only (no DELETE), revoked from public and audit. - Typed run errors.
+
+* feat(agent): runner, run budget and worker (RUN-3 to RUN-6, RUN-8)
+
+- agent/runner.py: executes a run's fixed plan [ask_data(objective)] through QueryPipeline in an
+  audited session; resumes past completed steps; fails worker_lost after AGENT_MAX_ATTEMPTS lease
+  expiries. - agent/budget.py: steps, ask_data calls, tokens and wall-clock from settings only.
+  GuardedProvider checks cancellation, the lease and the budget before every LLM call, so a cancel
+  stops a step mid-way (I-7). - agent/worker.py: concurrent runs, heartbeats, graceful SIGTERM,
+  liveness file; `python -m ai_bi_analytics.agent.worker`. - AGENT_* settings (AGENT_ENABLED off by
+  default), agent-role safety check, inline mode refused outside development. - Audit log rows carry
+  run_id/step_id (audit_role.sql stays idempotent); bind_run sets request_id run:<id>;
+  agent.run/agent.step spans and aibi.agent.* metrics.
+
+* feat(api): analysis run endpoints (RUN-7)
+
+POST /api/v1/runs (202 + Location, Idempotency-Key), GET /runs, /runs/{id}, /steps, /events?after=,
+  POST /runs/{id}/cancel. Mounted only with AGENT_ENABLED; another client's run is 404 on every
+  route. Writes are rate-limited and pre-check the daily budget; inline mode runs the run in a
+  background task. Objective cleaning is shared with /query.
+
+* chore(agent): compose, make targets, CI and docs for runs
+
+- Compose: a one-shot migrate service (as the owner) and a worker service; the agent role is created
+  at initdb. AGENT_ENABLED defaults to false and a disabled worker exits 0 and stays down. - make
+  migrate / make run_worker; AGENT_* settings in .env.example. - CI creates the agent role; Postgres
+  integration tests cover role privileges both ways, migrations, SKIP LOCKED claiming and audit run
+  columns. - docs: the architecture's agent layer now describes what is built; RUN-1..RUN-8 ticked
+  with deviations recorded.
+
+
 ## v1.4.0 (2026-12-01)
 
 ### Features
