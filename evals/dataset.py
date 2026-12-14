@@ -4,8 +4,22 @@ orders, order lines), with table and column comments so the semantic
 context (audit FEAT-3) has something to show the model.
 
 Seeded through its own (writable) engine; the app's engine is read-only.
+
+The orders cover January to December 2025 and tell a known story, so the
+agent's analyses have answers to check against (agent backlog BASE-3):
+
+- Uganda's revenue falls every month from July to December: the largest
+  decline over the second half. Tanzania falls less; Kenya grows.
+- Home is the fastest-growing category from July to December.
+- Tanzania has no completed order in April 2025 (a gap in the series).
+- Cancelled and pending decoys would reverse those findings if a query
+  forgot that only completed orders count.
+
+evals/facts.toml holds reference queries for these answers;
+tests/test_evals.py checks that the data still tells the story.
 """
 
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 
@@ -48,7 +62,7 @@ PRODUCTS = [
     (10, "Cookbook", "Books", Decimal("30.00")),  # never ordered
 ]
 
-ORDERS = [
+_HAND_WRITTEN_ORDERS = [
     (1, 1, date(2025, 1, 5), "completed"),
     (2, 2, date(2025, 1, 12), "completed"),
     (3, 3, date(2025, 1, 20), "cancelled"),
@@ -68,7 +82,7 @@ ORDERS = [
 ]
 
 # (order_id, product_id, quantity); unit_price is the product's.
-ORDER_LINES = [
+_HAND_WRITTEN_LINES = [
     (1, 1, 2),
     (1, 3, 2),
     (2, 2, 1),
@@ -96,6 +110,73 @@ ORDER_LINES = [
     (16, 1, 1),
     (16, 3, 1),
 ]
+
+
+COUNTRY_CUSTOMERS = {
+    "Kenya": (1, 2, 4),  # never customer 8: "customers without orders"
+    "Uganda": (3, 6),
+    "Tanzania": (5, 7),
+}
+
+# Completed orders generated per country per month, January to December
+# 2025, on top of the hand-written ones above. 0 is the planted gap.
+ORDERS_PER_MONTH = {
+    "Kenya": (3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 5, 5),
+    "Uganda": (3, 3, 3, 3, 3, 3, 6, 5, 4, 3, 2, 1),
+    "Tanzania": (2, 2, 2, 0, 2, 2, 3, 3, 3, 2, 2, 2),
+}
+
+# Every generated order: a phone, two T-shirts and a novel (865.00).
+# Never the cookbook: "products never ordered".
+BASKET = ((2, 1), (4, 2), (9, 1))
+BLENDER = 7
+
+# (month, customer_id, status, lines): orders that must not count.
+DECOYS = [
+    (12, 3, "cancelled", ((1, 5),)),  # would lift Uganda's December
+    (11, 6, "pending", ((2, 3),)),  # would lift Uganda's November
+    (7, 1, "cancelled", ((BLENDER, 20),)),  # would flatten Home's growth
+    (4, 5, "pending", ((3, 1),)),  # an April order for Tanzania, not completed
+    (12, 7, "cancelled", ((3, 4),)),  # would lift Tanzania's December
+    (10, 2, "pending", ((6, 2),)),
+]
+
+
+def _generated() -> tuple[list[tuple], list[tuple]]:
+    orders: list[tuple] = []
+    lines: list[tuple] = []
+    next_id = len(_HAND_WRITTEN_ORDERS) + 1
+
+    def add(
+        customer: int, day: date, status: str, basket: Iterable[tuple[int, int]]
+    ) -> None:
+        nonlocal next_id
+        orders.append((next_id, customer, day, status))
+        lines.extend((next_id, product, qty) for product, qty in basket)
+        next_id += 1
+
+    for month in range(1, 13):
+        for country, per_month in ORDERS_PER_MONTH.items():
+            customers = COUNTRY_CUSTOMERS[country]
+            for k in range(per_month[month - 1]):
+                basket = list(BASKET)
+                if country == "Kenya" and month >= 7:
+                    # Home grows: one more blender per Kenyan order each month.
+                    basket.append((BLENDER, month - 6))
+                add(
+                    customers[k % len(customers)],
+                    date(2025, month, 3 + 4 * k),
+                    "completed",
+                    basket,
+                )
+    for month, customer, status, decoy in DECOYS:
+        add(customer, date(2025, month, 28), status, decoy)
+    return orders, lines
+
+
+_GENERATED_ORDERS, _GENERATED_LINES = _generated()
+ORDERS = _HAND_WRITTEN_ORDERS + _GENERATED_ORDERS
+ORDER_LINES = _HAND_WRITTEN_LINES + _GENERATED_LINES
 
 
 def build_metadata(schema: str | None) -> MetaData:
@@ -141,9 +222,7 @@ def build_metadata(schema: str | None) -> MetaData:
     Table(
         "order_items",
         metadata,
-        Column(
-            "order_id", Integer, ForeignKey(f"{prefix}orders.id"), primary_key=True
-        ),
+        Column("order_id", Integer, ForeignKey(f"{prefix}orders.id"), primary_key=True),
         Column(
             "product_id",
             Integer,
@@ -175,15 +254,24 @@ def seed(engine: Engine, schema: str | None) -> None:
         prices = {p[0]: p[3] for p in PRODUCTS}
         conn.execute(
             tables[key("customers")].insert(),
-            [dict(zip(("id", "name", "country", "segment"), c, strict=True)) for c in CUSTOMERS],
+            [
+                dict(zip(("id", "name", "country", "segment"), c, strict=True))
+                for c in CUSTOMERS
+            ],
         )
         conn.execute(
             tables[key("products")].insert(),
-            [dict(zip(("id", "name", "category", "unit_price"), p, strict=True)) for p in PRODUCTS],
+            [
+                dict(zip(("id", "name", "category", "unit_price"), p, strict=True))
+                for p in PRODUCTS
+            ],
         )
         conn.execute(
             tables[key("orders")].insert(),
-            [dict(zip(("id", "customer_id", "order_date", "status"), o, strict=True)) for o in ORDERS],
+            [
+                dict(zip(("id", "customer_id", "order_date", "status"), o, strict=True))
+                for o in ORDERS
+            ],
         )
         conn.execute(
             tables[key("order_items")].insert(),

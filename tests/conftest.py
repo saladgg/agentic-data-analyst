@@ -175,3 +175,89 @@ def sample_products(db_session):
     db_session.commit()
 
     return products
+
+
+# -----------------------------
+# Analysis runs (agent)
+# -----------------------------
+
+
+class Clock:
+    """A settable UTC clock for the run store (leases, deadlines)."""
+
+    def __init__(self) -> None:
+        from datetime import UTC, datetime
+
+        self.now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        from datetime import timedelta
+
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture()
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture()
+def store(tmp_path, clock):
+    """A migrated SQLite run store on its own file, with ``clock``."""
+    from ai_bi_analytics.agent import migrate
+    from ai_bi_analytics.agent.store import RunStore
+
+    agent_engine = create_engine(
+        f"sqlite:///{tmp_path / 'store.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    migrate.upgrade(agent_engine, None)
+    yield RunStore(agent_engine, None, lease_seconds=60, clock=clock)
+    agent_engine.dispose()
+
+
+@pytest.fixture()
+def agent_settings(settings, tmp_path):
+    """The test settings with runs enabled, executed inline."""
+    return settings.model_copy(
+        update={
+            "agent_enabled": True,
+            "agent_database_url": f"sqlite:///{tmp_path / 'agent.db'}",
+            "agent_execution": "inline",
+            "rate_limit_requests": 1000,
+        }
+    )
+
+
+@pytest.fixture()
+def agent(agent_settings, resources):
+    """The run services over the fake resources, schema migrated."""
+    from ai_bi_analytics.agent import migrate
+    from ai_bi_analytics.agent.service import build_agent_services
+
+    services = build_agent_services(agent_settings, resources)
+    migrate.upgrade(services.engine, None)
+    resources.agent = services
+    yield services
+    services.close()
+
+
+@pytest.fixture()
+def agent_app(agent_settings, resources, agent, db_session):
+    application = create_app(agent_settings, resources_factory=lambda _cfg: resources)
+
+    def override_get_db():
+        yield db_session
+
+    application.dependency_overrides[get_db] = override_get_db
+    application.dependency_overrides[verify_api_key] = lambda: Principal("test-client")
+    return application
+
+
+@pytest.fixture()
+def agent_client(agent_app):
+    with TestClient(agent_app) as c:
+        yield c

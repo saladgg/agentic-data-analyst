@@ -86,3 +86,49 @@ class InvalidCursorError(AppError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     code = "invalid_cursor"
     default_message = "The cursor is invalid or has expired. Ask the question again."
+
+
+class RunNotFoundError(AppError):
+    """No such run for this client (another client's run is not found either)."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "run_not_found"
+    default_message = "No such run."
+
+
+class RunNotCancellableError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "run_not_cancellable"
+    default_message = "The run has already finished."
+
+
+class TooManyActiveRunsError(AppError):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "too_many_active_runs"
+    default_message = (
+        "Too many analyses are running for this client. Wait for one to finish."
+    )
+
+
+class IdempotencyConflictError(AppError):
+    """An Idempotency-Key was reused with a different request body."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "idempotency_conflict"
+    default_message = "This Idempotency-Key was used for a different request."
+
+
+class RunStoppedError(AppError):
+    """
+    Raised inside a run to stop it before its next LLM call or step: the
+    run was cancelled, or used up its budget or time. The runner turns it
+    into the run's terminal state; clients see that state, not this error.
+    """
+
+    status_code = status.HTTP_409_CONFLICT
+    code = "run_stopped"
+    default_message = "The run was stopped."
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code

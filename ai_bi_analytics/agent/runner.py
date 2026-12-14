@@ -1,0 +1,356 @@
+"""
+Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, RUN-8).
+
+    queued ─► planning ─► executing ─► completed
+    any non-terminal ─► failed | cancelled
+
+Every state change goes through ``RunStore.transition``, which checks the
+transition table and that this runner still holds the lease. After each
+step the step row and the run's usage are persisted, so a run picked up
+by another worker continues from its last completed step instead of
+repeating it.
+
+Before every step and every LLM call (``GuardedProvider``) the runner
+re-reads the run and stops it if the client cancelled it, if it is out of
+tokens or time (``RunBudget``), or if another worker took it over. A step
+that is already waiting on the database or the model finishes first;
+``DB_STATEMENT_TIMEOUT_MS`` and ``LLM_TIMEOUT_SECONDS`` bound that wait.
+
+The only data access is ``ask_data``, which calls ``QueryPipeline.run``
+(decision D-2): the SQL guard, scope, row filters, cost gate, daily
+budget and audit log apply exactly as they do for ``/api/v1/query``.
+"""
+
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, cast
+
+import redis
+from opentelemetry import propagate, trace
+from opentelemetry.trace import Link
+from redis.exceptions import RedisError
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, sessionmaker
+
+from ai_bi_analytics.agent.budget import GuardedProvider, RunBudget
+from ai_bi_analytics.agent.models import (
+    ASK_DATA,
+    CANCELLED_CODE,
+    Plan,
+    PlanStep,
+    Run,
+    RunErrorCode,
+    RunStatus,
+    StepStatus,
+    single_question_plan,
+)
+from ai_bi_analytics.agent.store import RunStore, StaleRunError
+from ai_bi_analytics.core import metrics
+from ai_bi_analytics.core.config import Settings
+from ai_bi_analytics.core.errors import (
+    AppError,
+    DependencyUnavailableError,
+    RunStoppedError,
+)
+from ai_bi_analytics.core.request_context import bind_run
+from ai_bi_analytics.db.errors import translate_db_error
+from ai_bi_analytics.services.access_policy import AccessPolicy
+from ai_bi_analytics.services.audit import AuditLog, audited
+from ai_bi_analytics.services.budget import SpendBudget
+from ai_bi_analytics.services.cache import ResultCache
+from ai_bi_analytics.services.llm_client import LLMClient
+from ai_bi_analytics.services.pipeline import QueryPipeline, RunRecord
+from ai_bi_analytics.services.query_executor import CostLimits, QueryExecutor
+from ai_bi_analytics.services.schema_loader import SchemaProvider
+from ai_bi_analytics.services.semantic_context import SemanticContext
+from ai_bi_analytics.services.sql_validator import SQLGuard
+
+logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
+
+PipelineBuilder = Callable[[LLMClient], QueryPipeline]
+
+
+def pipeline_builder(
+    cfg: Settings,
+    *,
+    schema: SchemaProvider,
+    redis_client: redis.Redis,
+    context: SemanticContext,
+    access: AccessPolicy | None,
+) -> PipelineBuilder:
+    """
+    The same pipeline ``/api/v1/query`` gets (api/deps.py), around a
+    run's guarded LLM client. No cursors: a run never pages; a truncated
+    result says so in the step's output.
+    """
+
+    def build(llm: LLMClient) -> QueryPipeline:
+        return QueryPipeline(
+            cfg=cfg,
+            llm=llm,
+            schema=schema,
+            guard=SQLGuard(cfg.max_result_rows),
+            executor=QueryExecutor(
+                cfg.max_result_rows,
+                CostLimits(cfg.max_query_cost, cfg.max_query_rows_estimate),
+            ),
+            cache=ResultCache(redis_client, cfg),
+            context=context,
+            budget=SpendBudget(redis_client, cfg),
+            access=access,
+        )
+
+    return build
+
+
+@dataclass
+class RunnerDeps:
+    cfg: Settings
+    store: RunStore
+    session_factory: sessionmaker[Session]
+    llm: LLMClient
+    build_pipeline: PipelineBuilder
+    audit: AuditLog | None = None
+    budget: RunBudget = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.budget = RunBudget.from_settings(self.cfg)
+
+
+def public_error(exc: Exception) -> AppError | None:
+    """The client-safe form of a tool failure; None for an unexpected one."""
+    if isinstance(exc, AppError):
+        return exc
+    if isinstance(exc, DBAPIError):
+        return translate_db_error(exc)
+    if isinstance(exc, RedisError):
+        return DependencyUnavailableError()
+    return None
+
+
+def trace_links(carrier: dict[str, str]) -> list[Link]:
+    """Links the run's span to the request that submitted it."""
+    span_context = trace.get_current_span(propagate.extract(carrier)).get_span_context()
+    return [Link(span_context)] if span_context.is_valid else []
+
+
+class RunRunner:
+    def __init__(self, deps: RunnerDeps, owner: str) -> None:
+        self.deps = deps
+        self.owner = owner
+        self._tools: dict[str, Callable[[Run, PlanStep, RunRecord], dict[str, Any]]] = {
+            ASK_DATA: self._ask_data,
+        }
+
+    @property
+    def store(self) -> RunStore:
+        return self.deps.store
+
+    def execute(self, run: Run, stop: threading.Event | None = None) -> Run:
+        """
+        Advances a claimed run until it finishes, or until ``stop`` is set
+        (between steps; the caller then releases the lease).
+        """
+        with (
+            bind_run(run.id),
+            tracer.start_as_current_span(
+                "agent.run", links=trace_links(run.trace_context)
+            ) as span,
+        ):
+            span.set_attribute("aibi.run.id", run.id)
+            span.set_attribute("aibi.client_id", run.client_id)
+            try:
+                run = self._advance(run, stop)
+            except StaleRunError:
+                logger.warning("Lost the run's lease; another worker has it")
+                return run
+            except RunStoppedError as exc:
+                run = self._stop(run, exc)
+            except Exception:
+                logger.exception("Run failed unexpectedly")
+                run = self._finish(
+                    self.store.reload(run),
+                    RunStatus.FAILED,
+                    RunErrorCode.INTERNAL,
+                    "The run failed unexpectedly.",
+                )
+            span.set_attribute("aibi.run.status", run.status.value)
+        if run.is_terminal:
+            started = cast(datetime, run.started_at)
+            finished = cast(datetime, run.finished_at)
+            attrs = {"status": run.status.value}
+            metrics.agent_runs.add(1, attrs)
+            metrics.agent_run_duration.record(
+                (finished - started).total_seconds(), attrs
+            )
+        return run
+
+    def _advance(self, run: Run, stop: threading.Event | None) -> Run:
+        if run.lease_expiries >= self.deps.cfg.agent_max_attempts:
+            raise RunStoppedError(
+                RunErrorCode.WORKER_LOST,
+                "The run was interrupted too many times and was stopped.",
+            )
+        if run.status is RunStatus.QUEUED:
+            run = self.store.transition(run, RunStatus.PLANNING, self.owner)
+        if run.status is RunStatus.PLANNING:
+            if run.plan is None:
+                run = self.store.save_plan(
+                    run, single_question_plan(run.objective), self.owner
+                )
+            run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+
+        plan = cast(Plan, run.plan)
+        done = self.store.completed_step_ids(run)
+        for position, step in enumerate(plan.steps):
+            if step.id in done:
+                continue
+            if stop is not None and stop.is_set():
+                return run
+            run = self._checkpoint(run)
+            run = self._run_step(run, step, position)
+        return self._finish(run, RunStatus.COMPLETED)
+
+    def _checkpoint(self, run: Run, in_flight_tokens: int = 0) -> Run:
+        """Stops the run if it was cancelled, taken over, or is out of budget."""
+        fresh = self.store.reload(run)
+        if fresh.lease_owner != self.owner:
+            raise StaleRunError(f"run {run.id} is no longer held by {self.owner}")
+        if fresh.cancel_requested_at is not None:
+            raise RunStoppedError(CANCELLED_CODE, "The run was cancelled.")
+        self.deps.budget.check(
+            fresh.usage,
+            started_at=cast(datetime, fresh.started_at),
+            now=self.store.clock(),
+            in_flight_tokens=in_flight_tokens,
+        )
+        return fresh
+
+    def _run_step(self, run: Run, step: PlanStep, position: int) -> Run:
+        with (
+            bind_run(run.id, step.id),
+            tracer.start_as_current_span("agent.step") as span,
+        ):
+            span.set_attribute("aibi.step.id", step.id)
+            span.set_attribute("aibi.step.tool", step.tool)
+            self.deps.budget.check_step(run.usage, step.tool)
+            self.store.start_step(run, step, position, self.owner)
+            record = RunRecord()
+            try:
+                output = self._tools[step.tool](run, step, record)
+            except RunStoppedError as exc:
+                self._fail_step(run, step, record, exc.code, exc.public_message)
+                raise
+            except StaleRunError:
+                raise
+            except Exception as exc:
+                error = public_error(exc)
+                code = error.code if error is not None else RunErrorCode.INTERNAL
+                message = error.public_message if error is not None else "Failed."
+                self._fail_step(run, step, record, code, message)
+                if error is None:
+                    raise
+                raise RunStoppedError(
+                    RunErrorCode.TOOL_FAILED, f"Step {step.id} failed: {message}"
+                ) from exc
+            span.set_attribute("aibi.step.outcome", "ok")
+            self._count_step(step, "ok", record)
+            return self.store.finish_step(
+                run,
+                step,
+                self.owner,
+                status=StepStatus.COMPLETED,
+                input_tokens=record.usage.input_tokens,
+                output_tokens=record.usage.output_tokens,
+                output=output,
+            )
+
+    def _fail_step(
+        self, run: Run, step: PlanStep, record: RunRecord, code: str, message: str
+    ) -> None:
+        trace.get_current_span().set_attribute("aibi.step.outcome", code)
+        self._count_step(step, code, record)
+        self.store.finish_step(
+            run,
+            step,
+            self.owner,
+            status=StepStatus.FAILED,
+            input_tokens=record.usage.input_tokens,
+            output_tokens=record.usage.output_tokens,
+            error_code=code,
+            error_message=message,
+        )
+
+    @staticmethod
+    def _count_step(step: PlanStep, outcome: str, record: RunRecord) -> None:
+        metrics.agent_steps.add(1, {"tool": step.tool, "outcome": outcome})
+        metrics.agent_run_tokens.add(record.usage.input_tokens, {"type": "input"})
+        metrics.agent_run_tokens.add(record.usage.output_tokens, {"type": "output"})
+
+    def _ask_data(self, run: Run, step: PlanStep, record: RunRecord) -> dict[str, Any]:
+        """
+        One question through the governed pipeline (RUN-8; TOOL-3 replaces
+        this with the contract-checked tool in Phase 2).
+        """
+        cfg = self.deps.cfg
+        question = str(step.input["question"])
+
+        def before_llm_call() -> None:
+            self._checkpoint(
+                run, guarded.usage.input_tokens + guarded.usage.output_tokens
+            )
+
+        guarded = GuardedProvider(self.deps.llm.provider, before_llm_call)
+        pipeline = self.deps.build_pipeline(LLMClient(guarded, cfg))
+        with (
+            self.deps.session_factory() as db,
+            audited(
+                self.deps.audit,
+                cfg,
+                client_id=run.client_id,
+                endpoint="agent",
+                question=question,
+                record=record,
+            ),
+        ):
+            response = pipeline.run(
+                question,
+                db=db,
+                client_id=run.client_id,
+                explain=False,
+                record=record,
+            )
+        output = response.model_dump(
+            mode="json", exclude={"explanation", "next_cursor"}
+        )
+        output["source"] = record.source
+        return output
+
+    def _stop(self, run: Run, exc: RunStoppedError) -> Run:
+        fresh = self.store.reload(run)
+        if exc.code == CANCELLED_CODE:
+            return self._finish(fresh, RunStatus.CANCELLED, None, exc.public_message)
+        return self._finish(fresh, RunStatus.FAILED, exc.code, exc.public_message)
+
+    def _finish(
+        self,
+        run: Run,
+        status: RunStatus,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> Run:
+        try:
+            return self.store.transition(
+                run,
+                status,
+                self.owner,
+                error_code=error_code,
+                error_message=error_message,
+            )
+        except StaleRunError:
+            logger.warning("Couldn't finish the run: another worker has it")
+            return run

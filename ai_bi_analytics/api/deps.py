@@ -7,6 +7,7 @@ so tests replace any piece with ``app.dependency_overrides``.
 """
 
 from collections.abc import Iterator
+from typing import TYPE_CHECKING, cast
 
 import redis
 from fastapi import Depends, HTTPException, Request, Response, Security, status
@@ -34,6 +35,9 @@ from ai_bi_analytics.services.query_executor import CostLimits, QueryExecutor
 from ai_bi_analytics.services.schema_loader import SchemaProvider
 from ai_bi_analytics.services.semantic_context import SemanticContext
 from ai_bi_analytics.services.sql_validator import SQLGuard
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ai_bi_analytics.agent.service import AgentServices
 
 api_key_header = APIKeyHeader(
     name="x-api-key",
@@ -93,6 +97,11 @@ def get_access_policy(
     resources: Resources = Depends(get_resources),
 ) -> AccessPolicy | None:
     return resources.access
+
+
+def get_agent(resources: Resources = Depends(get_resources)) -> "AgentServices":
+    """The run services; the run routes are only mounted when they exist."""
+    return cast("AgentServices", resources.agent)
 
 
 def get_spend_budget(

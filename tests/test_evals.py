@@ -175,3 +175,103 @@ def test_database_url_is_required(monkeypatch):
 
     with pytest.raises(SystemExit):
         runner.main([])
+
+
+# ---------------------------------------------------------------------------
+# The shop's planted story (agent backlog BASE-3)
+# ---------------------------------------------------------------------------
+
+H2 = [f"2025-{m:02d}" for m in range(7, 13)]
+
+
+@pytest.fixture()
+def shop(db_url):
+    from evals import dataset
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(db_url)
+    dataset.seed(engine, None)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
+def _revenue(*, statuses=("completed",)):
+    """(country, month) → revenue, straight from the dataset constants."""
+    from collections import defaultdict
+
+    from evals import dataset
+
+    country = {c[0]: c[2] for c in dataset.CUSTOMERS}
+    price = {p[0]: p[3] for p in dataset.PRODUCTS}
+    orders = {o[0]: o for o in dataset.ORDERS}
+    totals: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    for order_id, product_id, quantity in dataset.ORDER_LINES:
+        _, customer_id, day, status = orders[order_id]
+        if status in statuses:
+            key = (country[customer_id], day.strftime("%Y-%m"))
+            totals[key] += quantity * price[product_id]
+    return totals
+
+
+def test_shop_is_big_enough_and_keeps_the_golden_invariants():
+    from evals import dataset
+
+    assert len(dataset.ORDERS) >= 120
+    assert len({o[0] for o in dataset.ORDERS}) == len(dataset.ORDERS)
+    assert len({(line[0], line[1]) for line in dataset.ORDER_LINES}) == len(
+        dataset.ORDER_LINES
+    )
+    assert 8 not in {o[1] for o in dataset.ORDERS}  # Hassan Ali never orders
+    assert 10 not in {line[1] for line in dataset.ORDER_LINES}  # nor the cookbook
+
+
+def test_facts_compute_the_planted_story(shop):
+    from evals import facts
+
+    known = facts.load_facts()
+
+    ((country, jul, dec, pct),) = facts.compute(
+        shop, known["largest_decline_country_h2"]
+    )
+    assert country == "Uganda"
+    assert (jul, dec) == (pytest.approx(5190), pytest.approx(865))
+    assert pct == pytest.approx(-83.33, abs=0.01)
+
+    ((category, _, _, growth),) = facts.compute(shop, known["top_growth_category_h2"])
+    assert category == "Home"
+    assert growth == pytest.approx(900)
+
+    series = {
+        (c, m): r for c, m, r in facts.compute(shop, known["revenue_by_country_month"])
+    }
+    # The reference SQL agrees with an independent computation.
+    assert series == pytest.approx({k: float(v) for k, v in _revenue().items()})
+    uganda = [series[("Uganda", m)] for m in H2]
+    assert uganda == sorted(uganda, reverse=True) and len(set(uganda)) == 6
+    assert series[("Kenya", "2025-12")] > series[("Kenya", "2025-07")]
+    # Every country every month, except the planted gap.
+    missing = {
+        (c, f"2025-{m:02d}")
+        for c in ("Kenya", "Uganda", "Tanzania")
+        for m in range(1, 13)
+    } - set(series)
+    assert missing == {("Tanzania", "2025-04")}
+
+
+def test_decoys_would_reverse_the_story_without_the_status_filter():
+    everything = _revenue(statuses=("completed", "cancelled", "pending"))
+
+    assert everything[("Uganda", "2025-12")] > everything[("Uganda", "2025-11")]
+    assert ("Tanzania", "2025-04") in everything
+
+
+def test_duplicate_fact_ids_are_refused(tmp_path):
+    from evals import facts
+
+    path = tmp_path / "facts.toml"
+    path.write_text('[[facts]]\nid = "a"\ndescription = "d"\nsql = "SELECT 1"\n' * 2)
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        facts.load_facts(path)

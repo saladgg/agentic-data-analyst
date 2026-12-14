@@ -1,9 +1,22 @@
-# Local stack: api + postgres + redis. Credentials below are for local
+# Local stack: api + worker + postgres + redis (+ a one-shot migrate). Credentials below are for local
 # development only. Every published port is bound to 127.0.0.1, so nothing
 # is reachable from other machines. For live-reload development, see
 # docker-compose.dev.yml (`make docker-up-dev`).
 
 x-redis-password: &redis-password ${REDIS_PASSWORD:-redis_dev_pwd}
+
+# What the API and the worker share: the same image, connections and the
+# analysis-run settings (agent backlog Phase 1).
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql+psycopg2://ai_bi_readonly:readonly_pwd@postgres:5432/ai_bi_db
+  # Query audit log, written as an INSERT-only role (audit FEAT-1).
+  AUDIT_DATABASE_URL: postgresql+psycopg2://ai_bi_audit_writer:audit_pwd@postgres:5432/ai_bi_db
+  REDIS_URL: redis://:${REDIS_PASSWORD:-redis_dev_pwd}@redis:6379/0
+  # Analysis runs (off by default, D-10; set AGENT_ENABLED=true in .env),
+  # kept as a role that can only reach the agent schema.
+  AGENT_ENABLED: ${AGENT_ENABLED:-false}
+  AGENT_EXECUTION: worker
+  AGENT_DATABASE_URL: postgresql+psycopg2://ai_bi_agent:agent_pwd@postgres:5432/ai_bi_db
 
 services:
   api:
@@ -18,19 +31,60 @@ services:
     # Inside the compose network the API reaches Postgres and Redis by
     # service name. These override .env, whose DATABASE_URL/REDIS_URL are
     # for running the API on the host.
-    environment:
-      DATABASE_URL: postgresql+psycopg2://ai_bi_readonly:readonly_pwd@postgres:5432/ai_bi_db
-      # Query audit log, written as an INSERT-only role (audit FEAT-1).
-      AUDIT_DATABASE_URL: postgresql+psycopg2://ai_bi_audit_writer:audit_pwd@postgres:5432/ai_bi_db
-      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_dev_pwd}@redis:6379/0
+    environment: *app-environment
     # Start only once Postgres and Redis accept connections, not merely
-    # once their containers exist (audit OPS-3).
+    # once their containers exist (audit OPS-3), and the agent schema is
+    # migrated.
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  # Executes analysis runs (python -m ai_bi_analytics.agent.worker).
+  worker:
+    build: .
+    container_name: ai_bi_worker
+    command: .venv/bin/python -m ai_bi_analytics.agent.worker
+    env_file:
+      - .env
+    environment:
+      <<: *app-environment
+      AGENT_WORKER_LIVENESS_FILE: /tmp/aibi-worker-alive
+    healthcheck:
+      # Alive while it keeps polling (it touches the file every
+      # AGENT_POLL_INTERVAL_SECONDS).
+      test: ["CMD", ".venv/bin/python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/aibi-worker-alive') > 30)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    # SIGTERM lets each run finish its current step, then hands it back.
+    stop_grace_period: 60s
+    # With AGENT_ENABLED=false the worker exits 0 and stays down.
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Creates or upgrades the agent schema's tables as the database owner,
+  # then exits. The role and schema come from example/initdb/30_agent_role.sh.
+  migrate:
+    build: .
+    container_name: ai_bi_migrate
+    command: .venv/bin/python -m ai_bi_analytics.agent.migrate upgrade
+    environment:
+      AGENT_MIGRATION_DATABASE_URL: postgresql+psycopg2://test_user:test_pwd@postgres:5432/ai_bi_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   postgres:
     image: postgres:18
@@ -47,6 +101,10 @@ services:
       # (example/initdb/20_audit_role.sh). Dev-only credentials.
       APP_DB_AUDIT_USER: ai_bi_audit_writer
       APP_DB_AUDIT_PASSWORD: audit_pwd
+      # Role for analysis-run state (example/initdb/30_agent_role.sh).
+      # Dev-only credentials.
+      APP_DB_AGENT_USER: ai_bi_agent
+      APP_DB_AGENT_PASSWORD: agent_pwd
     ports:
       - "127.0.0.1:5433:5432" # host 5433 → container 5432
     volumes:
@@ -56,6 +114,8 @@ services:
       - ./example/readonly_role.sql:/docker-entrypoint-initdb.d/readonly_role.sql.in:ro
       - ./example/initdb/20_audit_role.sh:/docker-entrypoint-initdb.d/20_audit_role.sh:ro
       - ./example/audit_role.sql:/docker-entrypoint-initdb.d/audit_role.sql.in:ro
+      - ./example/initdb/30_agent_role.sh:/docker-entrypoint-initdb.d/30_agent_role.sh:ro
+      - ./example/agent_role.sql:/docker-entrypoint-initdb.d/agent_role.sql.in:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "test_user", "-d", "ai_bi_db"]
       interval: 5s

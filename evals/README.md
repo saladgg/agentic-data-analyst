@@ -8,7 +8,8 @@ context or self-correction are measured rather than guessed.
 | File | What it holds |
 |---|---|
 | [`golden.toml`](golden.toml) | The cases: a question, a reference query, and whether row order matters |
-| [`dataset.py`](dataset.py) | The shop schema (with `COMMENT`s) and its deterministic data |
+| [`dataset.py`](dataset.py) | The shop schema (with `COMMENT`s) and its deterministic data: 128 orders over 2025, with a planted story (below) |
+| [`facts.toml`](facts.toml), [`facts.py`](facts.py) | Reference queries for the planted story: the known answers that agent evaluations score against |
 | [`context.toml`](context.toml) | The glossary and examples used as semantic context |
 | [`replay.toml`](replay.toml) | Recorded model answers for the deterministic run |
 | [`scoring.py`](scoring.py) | Result comparison |
@@ -68,3 +69,21 @@ A case passes when the pipeline's rows match the reference query's:
 
 If a question needs data the shop doesn't have, extend `dataset.py`; the
 reference queries recompute their expected rows on every run.
+
+## The planted story
+
+The shop's 2025 orders are generated so multi-step analyses have known
+answers (agent backlog BASE-3):
+
+- Uganda's completed revenue falls every month from July to December
+  (5 190 to 865, −83.3 %): the largest decline. Tanzania falls less;
+  Kenya grows.
+- Home is the fastest-growing category from July to December (+900 %).
+- Tanzania has no completed order in April (a gap in the monthly series).
+- Cancelled and pending decoys would reverse these if a query counted
+  them.
+
+`facts.toml` computes each answer with a reference query, and
+`tests/test_evals.py` fails if a data change breaks the story. To change
+it, edit `ORDERS_PER_MONTH`, `BASKET` or `DECOYS` in `dataset.py` and
+update the asserted numbers in the tests.

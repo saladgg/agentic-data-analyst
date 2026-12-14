@@ -6,12 +6,18 @@ bodies so a client report can be matched to the server log.
 Implemented as a pure ASGI middleware, outermost in the stack, so it also
 catches unhandled exceptions and turns them into a generic 500 that still
 carries the request id (rather than Starlette's plain-text 500).
+
+Analysis runs execute outside any request (agent backlog RUN-5).
+``bind_run`` gives them the same context: the request id becomes
+``run:<run id>``, and the run and step ids reach log lines and audit rows.
 """
 
 import json
 import logging
 import re
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from opentelemetry import trace
@@ -23,12 +29,35 @@ REQUEST_ID_HEADER = "x-request-id"
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 _request_id: ContextVar[str] = ContextVar("request_id", default="-")
+_run_id: ContextVar[str | None] = ContextVar("run_id", default=None)
+_step_id: ContextVar[str | None] = ContextVar("step_id", default=None)
 
 logger = logging.getLogger(__name__)
 
 
 def get_request_id() -> str:
     return _request_id.get()
+
+
+def get_run_context() -> tuple[str | None, str | None]:
+    """The (run id, step id) being executed, or Nones outside a run."""
+    return _run_id.get(), _step_id.get()
+
+
+@contextmanager
+def bind_run(run_id: str, step_id: str | None = None) -> Iterator[None]:
+    """Marks the code inside as part of a run (and step), for logs and audit."""
+    tokens = (
+        _request_id.set(f"run:{run_id}"),
+        _run_id.set(run_id),
+        _step_id.set(step_id),
+    )
+    try:
+        yield
+    finally:
+        _step_id.reset(tokens[2])
+        _run_id.reset(tokens[1])
+        _request_id.reset(tokens[0])
 
 
 def _incoming_request_id(scope: Scope) -> str | None:
@@ -100,6 +129,10 @@ class ContextLogFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = get_request_id()
+        run_id, step_id = get_run_context()
+        if run_id is not None:
+            # JSON logs carry them as top-level fields.
+            record.run_id, record.step_id = run_id, step_id
         context = trace.get_current_span().get_span_context()
         if context.is_valid:
             record.trace_id = format(context.trace_id, "032x")

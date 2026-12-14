@@ -1,0 +1,178 @@
+"""
+Wiring and entry points for analysis runs, shared by the HTTP routes, the
+worker and (in Phase 7) the MCP server, so none of them holds logic of
+its own.
+"""
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from datetime import date
+from typing import TYPE_CHECKING, Any
+
+from opentelemetry import propagate
+from sqlalchemy import Engine, bindparam, create_engine, text
+from sqlalchemy.engine import make_url
+
+from ai_bi_analytics.agent.migrate import schema_for
+from ai_bi_analytics.agent.models import Run
+from ai_bi_analytics.agent.runner import RunnerDeps, RunRunner, pipeline_builder
+from ai_bi_analytics.agent.store import NewRun, RunStore
+from ai_bi_analytics.agent.worker import Worker, worker_owner
+from ai_bi_analytics.core.config import Settings
+from ai_bi_analytics.db.session import (
+    DEVELOPMENT_ENV,
+    ROLE_PRIVILEGE_QUERY,
+    UnsafeDatabaseRoleError,
+)
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ai_bi_analytics.resources import Resources
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AgentServices:
+    engine: Engine
+    store: RunStore
+    runner: RunRunner
+    worker: Worker
+
+    def close(self) -> None:
+        self.worker.stop.set()
+        self.engine.dispose()
+
+
+def build_agent_engine(cfg: Settings) -> Engine:
+    url = str(cfg.agent_database_url)
+    kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    if make_url(url).get_backend_name() == "postgresql":
+        kwargs.update(
+            pool_size=cfg.agent_worker_concurrency + 2,
+            max_overflow=4,
+            connect_args={"connect_timeout": cfg.db_connect_timeout_seconds},
+        )
+    else:
+        # Runs execute on worker threads (and the API's threadpool).
+        kwargs["connect_args"] = {"check_same_thread": False}
+    return create_engine(url, **kwargs)
+
+
+def build_agent_services(cfg: Settings, resources: "Resources") -> AgentServices:
+    engine = build_agent_engine(cfg)
+    store = RunStore(
+        engine,
+        schema_for(str(cfg.agent_database_url), cfg.agent_schema),
+        lease_seconds=cfg.agent_lease_seconds,
+    )
+    deps = RunnerDeps(
+        cfg=cfg,
+        store=store,
+        session_factory=resources.session_factory,
+        llm=resources.llm,
+        build_pipeline=pipeline_builder(
+            cfg,
+            schema=resources.schema,
+            redis_client=resources.redis,
+            context=resources.context,
+            access=resources.access,
+        ),
+        audit=resources.audit,
+    )
+    runner = RunRunner(deps, worker_owner(cfg.agent_execution))
+    worker = Worker(runner, cfg, liveness_file=cfg.agent_worker_liveness_file)
+    return AgentServices(engine, store, runner, worker)
+
+
+def request_hash(objective: str, as_of: date) -> str:
+    """What an Idempotency-Key is bound to: a repeat must match it."""
+    body = json.dumps({"objective": objective, "as_of": as_of.isoformat()})
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def submit_run(
+    agent: AgentServices,
+    cfg: Settings,
+    *,
+    client_id: str,
+    objective: str,
+    as_of: date,
+    idempotency_key: str | None = None,
+) -> tuple[Run, bool]:
+    """
+    Queues a run. Returns it and whether it was created (False: a repeat
+    of an earlier request with the same Idempotency-Key).
+    """
+    carrier: dict[str, str] = {}
+    propagate.inject(carrier)
+    return agent.store.create_run(
+        NewRun(
+            client_id=client_id,
+            objective=objective,
+            as_of=as_of,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash(objective, as_of),
+            trace_context=carrier,
+        ),
+        max_active=cfg.agent_max_active_runs_per_client,
+    )
+
+
+READABLE_TABLES_QUERY = text(
+    "SELECT n.nspname || '.' || c.relname FROM pg_class c "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname IN :schemas AND c.relkind IN ('r', 'v', 'm', 'p', 'f') "
+    "AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1"
+).bindparams(bindparam("schemas", expanding=True))
+
+
+def assert_agent_role_is_safe(engine: Engine, cfg: Settings) -> None:
+    """
+    The agent role holds run state only (invariant I-4): it must not be
+    privileged, nor able to read business tables or the audit log, so a
+    bug in the agent layer can't become a second path to the data.
+    Refuses to start outside development; warns in it.
+
+    Raises:
+        UnsafeDatabaseRoleError
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    enforce = cfg.env != DEVELOPMENT_ENV
+    try:
+        with engine.connect() as conn:
+            flags = conn.execute(ROLE_PRIVILEGE_QUERY).one()
+            readable = list(
+                conn.execute(
+                    READABLE_TABLES_QUERY,
+                    {"schemas": [cfg.queryable_schema, cfg.audit_schema]},
+                ).scalars()
+            )
+    except Exception as exc:
+        if enforce:
+            raise UnsafeDatabaseRoleError(
+                "Could not verify the agent role's privileges"
+            ) from exc
+        logger.warning("Could not verify the agent role's privileges: %s", exc)
+        return
+
+    problems = [
+        name
+        for name, value in zip(
+            ("SUPERUSER", "CREATEROLE", "CREATEDB", "BYPASSRLS"), flags, strict=True
+        )
+        if value
+    ]
+    if readable:
+        problems.append(f"SELECT on {', '.join(readable)}")
+    if not problems:
+        return
+    message = (
+        "The agent database role must hold run state only, but has: "
+        f"{'; '.join(problems)}. See example/agent_role.sql."
+    )
+    if enforce:
+        raise UnsafeDatabaseRoleError(message)
+    logger.warning("%s Allowed only because ENV=%s.", message, cfg.env)

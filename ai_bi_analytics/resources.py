@@ -11,6 +11,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import redis
 from sqlalchemy import Engine
@@ -26,6 +27,9 @@ from ai_bi_analytics.services.llm_client import LLMClient, build_provider
 from ai_bi_analytics.services.schema_loader import SchemaProvider
 from ai_bi_analytics.services.semantic_context import SemanticContext
 
+if TYPE_CHECKING:  # pragma: no cover
+    from ai_bi_analytics.agent.service import AgentServices
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,6 +44,8 @@ class Resources:
     cursors: CursorSigner | None = None
     audit: AuditLog | None = None
     access: AccessPolicy | None = None
+    # Analysis runs: the agent store, runner and worker (AGENT_ENABLED).
+    agent: "AgentServices | None" = None
 
     def close(self) -> None:
         """
@@ -48,6 +54,7 @@ class Resources:
         failure doesn't stop the others closing.
         """
         closers: list[tuple[str, Callable[[], object]]] = [
+            ("agent", self.agent.close if self.agent else lambda: None),
             ("llm", self.llm.close),
             ("audit", self.audit.close if self.audit else lambda: None),
             ("redis", self.redis.close),
@@ -74,7 +81,7 @@ def build_cursor_signer(cfg: Settings) -> CursorSigner:
 
 def build_resources(cfg: Settings) -> Resources:
     engine = build_engine(cfg)
-    return Resources(
+    resources = Resources(
         engine=engine,
         session_factory=build_session_factory(engine),
         redis=build_redis_client(str(cfg.redis_url), cfg.redis_socket_timeout_seconds),
@@ -85,3 +92,8 @@ def build_resources(cfg: Settings) -> Resources:
         audit=build_audit_log(cfg),
         access=AccessPolicy.load(cfg.access_policy_file),
     )
+    if cfg.agent_enabled:
+        from ai_bi_analytics.agent.service import build_agent_services
+
+        resources.agent = build_agent_services(cfg, resources)
+    return resources

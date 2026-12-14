@@ -54,3 +54,30 @@ def test_scope_carries_comments_foreign_keys_and_values():
         "  -- status: Only completed orders count towards sales and revenue; "
         "values: 'cancelled', 'completed', 'pending'\n"
     ) in scope.description
+
+
+def test_facts_run_on_postgres():
+    from evals import facts
+
+    runner.run(OWNER_URL, schema=SCHEMA, case_ids=["customer_count"])  # type: ignore[arg-type]
+    cfg = runner.eval_settings(
+        OWNER_URL,  # type: ignore[arg-type]
+        SCHEMA,
+        self_correction_attempts=1,
+        semantic_context=True,
+    )
+    engine = build_engine(cfg)
+    known = facts.load_facts()
+    try:
+        with Session(engine) as session:
+            decline = facts.compute(session, known["largest_decline_country_h2"])
+            growth = facts.compute(session, known["top_growth_category_h2"])
+            series = facts.compute(session, known["revenue_by_country_month"])
+    finally:
+        engine.dispose()
+
+    assert decline[0][0] == "Uganda"
+    assert growth[0][0] == "Home"
+    # The month key is ISO on Postgres too (default DateStyle).
+    assert ("Uganda", "2025-12") in {(c, m) for c, m, _ in series}
+    assert ("Tanzania", "2025-04") not in {(c, m) for c, m, _ in series}

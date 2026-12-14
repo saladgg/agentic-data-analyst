@@ -76,3 +76,23 @@ query_truncations = _meter.create_counter(
     "aibi.query.truncated",
     description="Executed queries whose result hit MAX_RESULT_ROWS.",
 )
+
+# Analysis runs (agent backlog RUN-5).
+agent_runs = _meter.create_counter(
+    "aibi.agent.runs",
+    description="Analysis runs that reached a terminal state, by status.",
+)
+agent_run_duration = _meter.create_histogram(
+    "aibi.agent.run.duration",
+    unit="s",
+    description="Analysis run wall time from start to terminal state, by status.",
+)
+agent_steps = _meter.create_counter(
+    "aibi.agent.steps",
+    description="Executed run steps, by tool and outcome (ok or an error code).",
+)
+agent_run_tokens = _meter.create_counter(
+    "aibi.agent.run.tokens",
+    unit="{token}",
+    description="LLM tokens spent by analysis runs, by type (input or output).",
+)

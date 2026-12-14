@@ -20,7 +20,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ai_bi_analytics.api.routes import health, query
+from ai_bi_analytics.api.routes import health, query, runs
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings, get_settings
 from ai_bi_analytics.core.errors import AppError, DependencyUnavailableError
@@ -54,6 +54,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.resources = resources
     try:
         assert_database_role_is_safe(resources.engine, cfg.env)
+        if resources.agent is not None:
+            from ai_bi_analytics.agent.service import assert_agent_role_is_safe
+
+            assert_agent_role_is_safe(resources.agent.engine, cfg)
         setup_telemetry(cfg, resources.engine)
         # The query route is synchronous and runs in this threadpool; see
         # docs/architecture.md for why, and how to size it.
@@ -139,6 +143,10 @@ def create_app(
         include_in_schema=False,
         dependencies=[Depends(mark_deprecated)],
     )
+    # Analysis runs (agent backlog Phase 1): only when enabled, and only
+    # under /api/v1.
+    if cfg.agent_enabled:
+        app.include_router(runs.router, prefix=API_V1)
     # Health stays unversioned: probes and load balancers point at it.
     app.include_router(health.router, prefix="/api")
 
