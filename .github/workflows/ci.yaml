@@ -1,8 +1,15 @@
 name: CI
 
-# Runs on every PR and on main. release.yaml triggers off this workflow
-# completing successfully on main, so nothing is released unless every job
-# below passes.
+# The checks run on pull requests only. A merge to main is the commit the
+# PR already checked, so re-running them on the `push` would only burn
+# Actions minutes (the same trade-off as menu-yetu's ci.yml). On `push`
+# only `release-gate` runs: release.yaml triggers off this workflow
+# completing successfully on main, so it still needs a `success` there.
+# `release-gate` refuses to pass (so nothing is released) unless the
+# commit was merged from a PR whose checks all succeeded.
+#
+# To run everything on main again, delete the `if: ... pull_request` lines
+# and the `release-gate` job.
 on:
   push:
     branches: [main]
@@ -19,6 +26,7 @@ jobs:
   lint-test:
     name: Lint, audit & test
     runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
 
     services:
       postgres:
@@ -138,6 +146,7 @@ jobs:
   docker-build:
     name: Docker image build & scan
     runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,6 +212,7 @@ jobs:
   secret-scan:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,3 +234,47 @@ jobs:
       - name: Run gitleaks
         # --redact keeps any hit out of the public log.
         run: gitleaks detect --source . --redact --verbose --no-banner
+
+  # The only job on a merge-to-main `push`, and what release.yaml waits
+  # for. It doesn't re-run the checks; it proves they passed on the PR this
+  # commit came from, so a direct push to main, or a merged PR with a red
+  # check, is never released. (main has no branch protection to stop
+  # either.)
+  release-gate:
+    name: Release gate (checks passed on the PR)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      REQUIRED: "Lint, audit & test|Docker image build & scan|Secret scan (gitleaks)"
+    steps:
+      - name: Require the merged PR's checks to have passed
+        shell: bash
+        run: |
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null)][0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "::error::$SHA was not merged from a pull request, so its checks never ran. Not releasing."
+            exit 1
+          fi
+          head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+          echo "Merged from #$pr (head $head)"
+          missing=0
+          IFS='|' read -ra names <<< "$REQUIRED"
+          for name in "${names[@]}"; do
+            # The latest run of the check on the PR head (a re-run replaces it).
+            conclusion=$(gh api "repos/$REPO/commits/$head/check-runs?per_page=100" \
+              --jq "[.check_runs[] | select(.name == \"$name\")] | sort_by(.completed_at) | last | .conclusion // \"missing\"")
+            echo "$name: $conclusion"
+            [ "$conclusion" = success ] || missing=1
+          done
+          if [ "$missing" = 1 ]; then
+            echo "::error::#$pr was merged without every check passing. Not releasing."
+            exit 1
+          fi
