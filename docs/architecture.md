@@ -215,3 +215,198 @@ synchronous support.
 
 **Also added:** `explain: false` on the request skips the second LLM call,
 for callers that only need the rows.
+
+## Agent layer (planned)
+
+Not built yet. The design is in
+[`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
+and the backlog in
+[`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
+It goes **on top of** the request path above and leaves it unchanged. A run
+takes a broad objective and produces a plan, then evidence, then exact
+metrics, then validated findings, then a report. Its only access to data
+is `QueryPipeline.run`, so every control in the table above still applies.
+Everything ships behind `AGENT_ENABLED` (default off).
+
+```
+POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run (FOR UPDATE SKIP LOCKED)
+                                                 │
+   queued ─► planning ─► [awaiting_approval] ─► executing ─► analysing ─► reporting ─► completed
+                │  ▲                               │   │
+                │  └─────── replanning ◄───────────┘   │   ask_data ─► QueryPipeline.run(explain=false)
+                └─► needs_input ─► planning            │   compute  ─► exact Decimal metrics
+   any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
+```
+
+The decisions below (D-1 to D-12) are recorded before the code, so they
+can be reviewed first. Each one says when to revisit it. The IDs match
+the design doc.
+
+## Decision: our own plan-and-execute runner, not a framework (D-1)
+
+**Context.** An investigation is a handful of steps: a few data
+questions, some arithmetic, a report. Each run needs a step and cost
+bound, it must be inspectable before it runs, and it must survive a
+worker restart.
+
+**Options.** (1) LangGraph. (2) A ReAct loop with native tool calling.
+(3) Our own runner: one structured LLM call returns a typed plan, and
+code validates and executes it.
+
+**Decision: option 3.** The planner returns a `Plan`. Deterministic
+checks reject unknown tools, cycles and over-budget plans. The runner
+executes the steps in dependency order and checkpoints after each one.
+Re-planning is an explicit, bounded transition (`AGENT_MAX_REPLANS`,
+default 2). LangGraph would bring the langchain-core dependency tree, an
+async-first API next to a deliberately synchronous stack (PERF-2), and a
+second persistence layer. A ReAct loop makes the number of steps and the
+cost a decision for the model. A stored plan is something a user can read
+and approve.
+
+**Revisit when** plans need loops or dynamic fan-out the step graph can't
+express, or several cooperating agents become a real requirement.
+
+## Decision: the agent reads data only through `QueryPipeline` (D-2)
+
+**Context.** The guard, scope, row filters, cost gate, budgets and audit
+all live on the path from a question to a result. Any second path to the
+database would have to repeat all of them, and would drift.
+
+**Options.** (1) A tool that takes SQL from the model and runs it
+through the guard. (2) A tool that takes a natural-language sub-question
+and calls `QueryPipeline.run`.
+
+**Decision: option 2.** `ask_data(question, expects)` calls
+`pipeline.run(question, explain=False)`. `expects` is a result contract
+(column roles: period, segment, measure) checked in code. A mismatch gets
+one rephrased retry, then a re-plan. No module under `agent/` builds SQL
+or opens a connection to the business database, and a test enforces it.
+
+**Revisit when** the same sub-questions keep failing their contracts.
+The answer then is a `metric_query` tool over a semantic layer, not raw
+SQL.
+
+## Decision: run state in an `agent` schema, through a third role (D-3)
+
+**Context.** The service has two database identities: the read-only query
+role and the INSERT-only audit role. Neither can hold run state.
+
+**Decision.** A role, `ai_bi_agent`, gets DML on `agent.*` and nothing
+on the business schema or `audit`. It has its own engine
+(`AGENT_DATABASE_URL`). The read-only role gets no access to `agent`, and
+startup checks verify both directions outside development. The role is
+created by an idempotent psql script like the other two. The schema is
+the first one in the service that will evolve, so it is managed with
+**Alembic**, run as the owner (`make migrate`). The store is written in
+SQLAlchemy Core and runs on SQLite, so the unit tests and the 100%
+coverage gate stay database-free. Postgres-only code (leasing) is small
+and covered by `tests/integration/`.
+
+**Revisit when** never for the role split. Drop Alembic only if the
+schema stays trivial.
+
+## Decision: a Postgres-leased worker, inline mode for tests (D-4)
+
+**Context.** A run lasts from tens of seconds to minutes. It must not
+hold a request thread (PERF-2), and it must survive a restart.
+
+**Options.** (1) Run inline in the request. (2) Celery or arq on Redis.
+(3) A worker that leases rows from `agent.runs`.
+
+**Decision: option 3.** `POST /runs` inserts a `queued` row and returns
+`202`. `python -m ai_bi_analytics.agent.worker` (same image, its own
+compose service) claims runs with `FOR UPDATE SKIP LOCKED`, renews a
+lease by heartbeat, and resumes an expired lease from the last completed
+step. `AGENT_EXECUTION=inline` runs the same runner in-process for
+development and tests. Redis is fail-open by design in this service, so
+it is not a place for durable state.
+
+**Revisit when** one worker needs more than about 10 concurrent runs, or
+scheduled runs appear.
+
+## Decision: numbers come from code, prose from the model (D-5)
+
+**Context.** A report's value is its numbers. Checking the model's
+numbers after the fact is fragile, because of rounding, units and
+paraphrase.
+
+**Decision.** `compute` produces `Metric`s with Decimal values, units,
+periods, denominators and evidence ids. The narrator receives metric ids
+and formatted values, and must reference them as `{{m:<id>}}`. A validator
+rejects narrative with numeric literals outside an allowlist (years,
+ordinals) or with ids that don't belong to the run. The renderer fills in
+the placeholders. If narration fails validation twice, the report falls
+back to template-only prose.
+
+**Revisit when** never. This is the product's core claim.
+
+## Decision: the report is data, formats are renderings (D-6)
+
+**Decision.** A `Report` (sections, claims with metric and evidence refs,
+tables, Vega-Lite chart specs, caveats, metadata) is stored as JSON in
+`agent.reports`, unique on `(run_id, profile, report_version)`. Markdown
+is canonical. HTML comes from Jinja2 with autoescape. Both are rendered
+on demand. There is no object storage, no signed URLs and no PDF:
+reports are kilobytes, rendering is deterministic, and authorization is
+the existing per-client check on a row.
+
+**Revisit when** binary artifacts (PDF, images) are required.
+
+## Decision: new LLM tasks, same client (D-7)
+
+**Decision.** `LLMClient` gains `plan()` and `narrate()`, each with its
+own model and token settings (`LLM_PLAN_*`, `LLM_NARRATE_*`). They use
+the existing `ChatProvider` and `ResponseFormat` structured output. No
+native tool calling: every provider only has to implement `complete()`.
+The plan schema is written within strict structured-output rules (every
+property required, `additionalProperties: false`), and a test checks it.
+
+**Revisit when** a provider without structured output must be supported.
+
+## Decision: three budget layers (D-8)
+
+**Decision.** (1) The daily `SpendBudget` keeps applying per pipeline
+call. (2) A per-run `RunBudget` caps tokens (including NL→SQL and
+self-correction), `ask_data` calls, steps, re-plans, wall clock and
+evidence bytes, checked before every step and LLM call. (3) An
+active-runs-per-client cap at submission. All limits come from
+`Settings`. No request, plan or tool output can raise them. An estimate
+over `AGENT_APPROVAL_TOKEN_THRESHOLD` waits for approval.
+
+## Decision: an append-only event log per run (D-9)
+
+**Decision.** `agent.run_events (run_id, seq, at, type, payload)` records
+transitions, plans, step starts and ends, tool call summaries, approvals,
+validation outcomes and errors. It is written in the same transaction as
+the state change. The status, plan and history endpoints read from it.
+Query-level audit stays in `audit.query_log`, which gains nullable
+`run_id` and `step_id` columns. The audit role has no `RETURNING`, so
+correlation goes through those columns rather than through row ids.
+
+## Decision: feature flag and versioning (D-10)
+
+**Decision.** With `AGENT_ENABLED=false` (the default), the run routes
+aren't mounted and the worker won't start, so existing deployments don't
+change. Each agent phase ships as a `feat:` minor release. The rename is
+the 2.0.0.
+
+## Decision: rename the product, keep the import package (D-11)
+
+**Decision.** In the last phase, the repo, distribution, image and README
+become `agentic-data-analyst`. The import package stays `ai_bi_analytics`:
+renaming it would touch every file and make `git blame` useless, for a
+cosmetic gain.
+
+**Revisit when** the package is published under the new name and the old
+import path confuses users.
+
+## Decision: an MCP server, no MCP client yet (D-12)
+
+**Decision.** An MCP server exposes `describe_scope`, `ask_data`,
+`start_analysis`, `get_run` and `get_report` as thin adapters over the
+service functions the HTTP routes use: the same principal, budgets and
+audit rows. An MCP client is not planned. It would put remote, untrusted
+tool descriptions in front of the planner, and no analysis needs an
+external tool.
+
+**Revisit when** an analysis needs a specific external read-only source.
