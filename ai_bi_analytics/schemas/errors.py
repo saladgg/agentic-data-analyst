@@ -15,7 +15,9 @@ class ErrorResponse(BaseModel):
             "Stable error code, e.g. unauthorized, rate_limited, "
             "budget_exceeded, invalid_request, unsafe_sql, query_failed, "
             "query_too_expensive, invalid_cursor, llm_unavailable, "
-            "dependency_unavailable, query_timeout, request_too_large."
+            "dependency_unavailable, query_timeout, request_too_large, "
+            "run_not_found, run_not_cancellable, too_many_active_runs, "
+            "idempotency_conflict."
         )
     )
     request_id: str = Field(description="Matches the X-Request-ID header and the logs.")
@@ -46,4 +48,22 @@ QUERY_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     502: _error("The LLM provider failed (llm_unavailable)."),
     503: _error("Postgres or Redis is unavailable (dependency_unavailable)."),
     504: _error("The query timed out (query_timeout)."),
+}
+
+
+RUN_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: _error("Missing or unknown API key (unauthorized)."),
+    404: _error("No such run for this client (run_not_found)."),
+    409: _error("The run has already finished (run_not_cancellable)."),
+    413: _error("Request body too large (request_too_large)."),
+    422: _error(
+        "Invalid request (invalid_request, with `errors`), or an "
+        "Idempotency-Key reused for a different request (idempotency_conflict).",
+        ValidationErrorResponse,
+    ),
+    429: _error(
+        "Rate limit (rate_limited), daily token budget (budget_exceeded) or "
+        "too many unfinished runs (too_many_active_runs)."
+    ),
+    503: _error("Postgres or Redis is unavailable (dependency_unavailable)."),
 }

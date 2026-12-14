@@ -175,3 +175,45 @@ def sample_products(db_session):
     db_session.commit()
 
     return products
+
+
+# -----------------------------
+# Analysis runs (agent)
+# -----------------------------
+
+
+class Clock:
+    """A settable UTC clock for the run store (leases, deadlines)."""
+
+    def __init__(self) -> None:
+        from datetime import UTC, datetime
+
+        self.now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        from datetime import timedelta
+
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture()
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture()
+def store(tmp_path, clock):
+    """A migrated SQLite run store on its own file, with ``clock``."""
+    from ai_bi_analytics.agent import migrate
+    from ai_bi_analytics.agent.store import RunStore
+
+    agent_engine = create_engine(
+        f"sqlite:///{tmp_path / 'store.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    migrate.upgrade(agent_engine, None)
+    yield RunStore(agent_engine, None, lease_seconds=60, clock=clock)
+    agent_engine.dispose()

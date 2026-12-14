@@ -42,6 +42,7 @@ dependencies = [
   # Imported by opentelemetry-instrumentation-sqlalchemy's setup (its async
   # engine support); SQLAlchemy 2.1 no longer installs it by default.
   "greenlet>=3.2",
+  "alembic>=1.16",
 ]
 
 [dependency-groups]
@@ -83,7 +84,7 @@ Issues = "https://github.com/saladgg/ai-bi-analytics/issues"
 include = ["ai_bi_analytics*"]
 
 [tool.setuptools.package-data]
-ai_bi_analytics = ["core/lua/*.lua"]
+ai_bi_analytics = ["core/lua/*.lua", "agent/migrations/script.py.mako"]
 
 [tool.ruff]
 include = [
