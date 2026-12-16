@@ -7,11 +7,12 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-14):** Phases 0 to 2 done (Phase 2 on
-> `feat/agent-planned-investigations`) **except one item**: BASE-1's
-> live-model numbers. The configured OpenAI account is out of quota
-> (design doc §9), so the live agent evaluation hasn't run either. Phase 3
-> is next, starting with CALC-1. Supersedes the root-level
+> **Status (2026-12-16):** Phases 0 to 4 done (3 and 4 on
+> `feat/agent-exact-metrics`): the first milestone runs end to end.
+> **Two things need a funded OpenAI account** (design doc §9): BASE-1's
+> live-model numbers, and any live evaluation of the planner and the
+> narrator, including the first human narrative review. Phase 4b (a web
+> app in place of Streamlit) is next, starting with WEB-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -368,46 +369,65 @@ provenance. Re-planning is bounded. The replay agent cases pass in CI.
 
 ## Phase 3 — Deterministic analysis and validation 🟡 (M–L) → `feat(agent): exact metrics and validated findings`
 
-- [ ] **CALC-1 — The `compute` tool and its closed operation set.** (M)
-  - [ ] Operations: `total`, `share` (segment over total, with an explicit
-    denominator), `period_change` (absolute and %, from and to periods),
-    `series_change` (month-over-month series), `rank` (by a field, top or
-    bottom n), and `summary_stats` (count, min, max, mean, median).
-    Nothing else.
-  - [ ] Decimal arithmetic with explicit rounding rules. A zero or missing
-    denominator produces a typed `undefined`, never `inf` or `NaN`.
-  - [ ] Each op produces `Metric`s with `unit`, `period`,
-    `comparison_period`, `denominator` and `evidence_ids`.
-  - [ ] Property-based or table-driven tests per op, including empty
-    inputs, a single period, ties and negative values.
-- [ ] **CALC-2 — Refuse to compute on bad inputs.** (S) (G-3)
-  - [ ] Aggregate ops over `truncated` evidence give `truncated_input`,
-    which triggers a re-plan with "aggregate in SQL".
-  - [ ] Missing periods inside the requested range are filled as
-    explicit gaps, and the metric records them as caveats. Gaps are not
-    silently interpolated.
-- [ ] **VAL-1 — Finding assembly.** (S)
-  - [ ] Code builds `Finding`s from metrics (largest decline → `anomaly`,
-    and so on). Every finding has at least one metric and at least one
-    evidence id. A finding with neither can't be constructed (enforced by
-    the model validator).
-- [ ] **VAL-2 — Validation pass.** (M)
-  - [ ] Recompute each headline metric from its evidence through a second
-    code path (the reference implementation in tests) and compare.
-  - [ ] Check coverage: every requested period × segment is present, or a
-    caveat exists. The comparison periods match the objective's resolved
-    dates. Each denominator is non-zero and named.
-  - [ ] Evidence freshness: `executed_at` from a cache hit is older than
-    `AGENT_MAX_EVIDENCE_AGE` → a caveat.
-  - [ ] Contradictions: two findings about the same metric with opposite
-    direction → a `validation_conflict` caveat.
-  - [ ] Outcomes go to `run_events`. Critical failures block reporting
-    (I-9). An insufficient-evidence result may trigger one targeted
-    follow-up `ask_data` if the budget allows.
-- [ ] **EVAL-2 — Analytical correctness cases.** (S)
-  - [ ] The milestone question and two more (category growth, share of
-    revenue by segment) against the BASE-3 known answers. Score on the
-    finding's metric value and identity, not on wording.
+- [x] **CALC-1 — The `compute` tool and its closed operation set.** (M)
+  - [x] Operations (`agent/tools/compute.py`): `total`, `share` (with an
+    explicit denominator), `period_change`, `series_change`, `rank` (top
+    or bottom n; ties share a rank and are kept) and `summary_stats`
+    (count, min, max, mean, median). Nothing else. `agent/periods.py`
+    maps months, dates, timestamps, quarters, weeks and years onto
+    consecutive integers.
+  - [x] Decimal arithmetic. Sums, differences and medians are exact;
+    percentages round half-even to 4 decimals, means to 6. Typed
+    `undefined`: `zero_denominator`, `negative_denominator` (a percentage
+    of a negative number reads backwards), `missing_value`, `no_values`.
+  - [x] Metrics have `unit`, `period`, `comparison_period`,
+    `denominator`, `evidence_ids` and caveats, stored in `agent.metrics`
+    (migration `0003_metrics_findings`, insert-only). `unit` is
+    `measure`, `percent` or `count`: the currency isn't known, so it
+    isn't claimed.
+  - [x] The plan's type check between steps (deferred from PLAN-3):
+    `compute` inputs must point at a step that returns what the operation
+    needs.
+  - [x] Table-driven tests per op (empty, single period, ties, negative
+    values), and 40 random datasets compared with the independent
+    implementation in `validation.py`.
+  - *Limit:* code can't tell whether a measure may be added up. The tool's
+    description tells the planner not to total averages or rates.
+- [x] **CALC-2 — Refuse to compute on bad inputs.** (S) (G-3)
+  - [x] Every op over `truncated` evidence gives `truncated_input`, which
+    triggers a re-plan with "aggregate in SQL". So do results the op
+    can't read (`invalid_input`, a new code).
+  - [x] Missing periods in the range are `missing_periods` caveats, never
+    interpolated. Also `partial_period`: a compared period still running
+    at `as_of`.
+- [x] **VAL-1 — Finding assembly.** (S)
+  - [x] `agent/findings.py`, stored in `agent.findings`. The largest
+    decline is an `anomaly`; metrics without a value are a `limitation`.
+    `Finding` refuses to be constructed without a metric and evidence.
+  - [x] `GET /runs/{id}/metrics` and `GET /runs/{id}/findings` (not in the
+    original list; without them the results couldn't be read before
+    Phase 4).
+- [x] **VAL-2 — Validation pass.** (M)
+  - [x] `agent/validation.py`, in a new `analysing` state every run passes
+    through. Recomputes **every** metric of every finding, and its rank,
+    with `Fraction`s through separate code.
+  - [x] Coverage and comparison periods, against a new `period` in the
+    plan (the dates the planner resolved the objective to). Denominators
+    are named and non-zero.
+  - [x] Freshness: `AGENT_MAX_EVIDENCE_AGE_SECONDS` (default 3600).
+  - [x] Contradictions: a `validation_conflict` caveat on both findings.
+  - [x] Outcomes are a `validation` event, written with the findings in
+    the transaction that ends the run. Critical failures (evidence,
+    recompute, denominator) fail it with `validation_failed`.
+  - [x] The one targeted follow-up: a compared period without any data
+    fails the step with `insufficient_evidence` once per run, which
+    re-plans within the usual budgets. If the data stays missing, the
+    run completes with a `limitation` finding.
+- [x] **EVAL-2 — Analytical correctness cases.** (S)
+  - [x] The milestone question, category growth and share of revenue by
+    segment, plus a total over the planted April gap and a follow-up for
+    a missing month. Scored on topic, metric, segment and value.
+    Recorded answers only: not yet run live (the OpenAI quota, BASE-1).
 
 **Exit:** for the milestone objective the run produces the correct
 largest-decline finding, with exact values and evidence ids. Validation
@@ -418,83 +438,140 @@ each with a test.
 
 ## Phase 4 — Report generation 🟠 (L) → `feat(agent): evidence-backed reports` — **first milestone**
 
-- [ ] **RPT-1 — Report model.** (M) (D-6)
-  - [ ] `Report`: metadata (run id, client, `as_of`, generated at, report
-    and renderer versions, model ids, data freshness), plus sections.
-    Sections are summary, question and scope, key findings, supporting
-    tables and charts, interpretation, recommendations and next
-    questions, method, assumptions and limitations, and an evidence
-    appendix.
-  - [ ] Profiles: `executive` (summary, findings, recommendations) and
-    `analyst` (all sections). Section order comes from the profile, not
-    from the model.
-  - [ ] Stored in `agent.reports`, unique on
-    `(run_id, profile, report_version)`, so generation is idempotent.
-- [ ] **RPT-2 — Tables and charts from data.** (M)
-  - [ ] Tables come straight from evidence or metrics, with formatted
-    values (currency, %, thousands, rounding rules in one module).
-  - [ ] Vega-Lite specs from fixed templates (line for series, bar for
-    ranking or share), with a title, axis titles with units, a legend
-    when there are multiple series, and a text description for
-    accessibility. The model never writes a spec.
-- [ ] **RPT-3 — Narrator.** (M) (D-5)
-  - [ ] `LLMClient.narrate()` (`LLM_NARRATE_*`): input is findings,
-    metric ids with labels and formatted values, caveats and the
-    objective, all in untrusted blocks. Output is structured JSON: prose
-    per section, using `{{m:<id>}}` and `{{e:<id>}}` placeholders.
-  - [ ] The rules require: association language only (no causal claims),
-    recommendations that cite the findings they depend on, and caveats
-    kept verbatim.
-- [ ] **RPT-4 — Report validators.** (M) (I-6, I-9)
-  - [ ] Numeric literals outside placeholders are rejected, except years
-    and ordinals in an allowlist.
-  - [ ] Every placeholder resolves to a metric or evidence id from **this
-    run**.
-  - [ ] Causal-language lint ("caused", "due to", "drove", "because of"
-    without a supporting finding kind) produces a warning.
-  - [ ] Recommendations must reference at least one finding.
-  - [ ] Section completeness for the profile, plus the size cap.
-  - [ ] On failure: one re-narrate with the errors, then fall back to a
-    **template-only report** (no LLM prose, findings rendered from
-    templates). A run with validated findings always yields a report. The
-    fallback is marked in the metadata.
-- [ ] **RPT-5 — Renderers.** (M)
-  - [ ] Markdown is canonical. It is deterministic for a given input, so
-    golden-file tests work.
-  - [ ] HTML uses Jinja2 with autoescape and a fixed template and CSS. The
-    Vega-Lite spec is embedded as JSON data with a pinned vega-embed
-    script and SRI hash. The `<noscript>` fallback is the table. No
-    unescaped interpolation anywhere (I-8).
-  - [ ] Rendering tests: long tables, empty sections, no charts, and
-    hostile strings in segment names and objectives (`<script>`,
-    markdown injection, `{{m:…}}` look-alikes inside data).
-- [ ] **RPT-6 — Report endpoints.** (S)
-  - [ ] `GET /runs/{id}/report?format=json|markdown|html&profile=`. The
-    response is rendered on demand from the stored report, with the right
-    `Content-Type` and `Content-Disposition` for downloads, and is scoped
-    to the client.
-  - [ ] `POST /runs/{id}/report` to (re)generate another profile from the
-    stored findings, with no new data queries.
-- [ ] **UX-1 — Streamlit "Investigate" tab.** (M) (G-12)
-  - [ ] Submit an objective and `as_of`, poll the events, and show the
-    plan with live step status, then findings with "show evidence"
-    expanders (SQL, assumptions, rows), then the rendered report with
-    Markdown and HTML downloads.
-  - [ ] Charts via `st.vega_lite_chart`. Extend `tests/test_frontend.py`.
-- [ ] **EVAL-3 — Report quality gates.** (M)
-  - [ ] Golden reports: the Markdown snapshot for the replayed milestone
-    run.
-  - [ ] Adversarial narrator replays: an invented number, a foreign metric
-    id, causal wording, and a missing caveat. Each must be caught.
-  - [ ] Metrics per run: evidence coverage (100% of quantitative tokens
-    resolved), validator warnings, report tokens and latency.
-  - [ ] Rubric for human review of narrative quality, recorded per
-    release. No LLM-judge as a gate.
+- [x] **RPT-1 — Report model.** (M) (D-6)
+  - [x] `agent/report/models.py`: metadata as listed in D-6 (with the
+    evidence's labels and what became of the narrative) and nine sections
+    of typed blocks. Text is a list of spans, so a value is never parsed
+    out of a string.
+  - [x] Profiles `executive` and `analyst`, sections in the profile's
+    order. *Deviation:* `executive` is a filter of the stored `analyst`
+    report, not a second build, so the two can't disagree.
+  - [x] `agent.reports` (migration `0004_reports`, insert-only), unique on
+    `(run_id, profile, report_version)`. Stored in the transaction that
+    completes the run.
+- [x] **RPT-2 — Tables and charts from data.** (M)
+  - [x] `tables.py`, with all formatting in `format.py`. *Deviation:* no
+    currency formatting, because the currency isn't known (CALC-1). The
+    report says so.
+  - [x] `charts.py`: one line and one bar template, with titles, axis
+    titles, a legend and a description. At most 8 series (a palette
+    checked for colour blindness) and 20 bars; missing periods break the
+    line.
+- [x] **RPT-3 — Narrator.** (M) (D-5)
+  - [x] `LLMClient.narrate()`, `LLM_NARRATE_MODEL`,
+    `LLM_NARRATE_MAX_TOKENS`. *Deviation:* evidence placeholders use the
+    report's labels (`{{e:E1}}`), not UUIDs. Skipped when there is no
+    finding to write about.
+  - [x] *Deviation:* caveats aren't copied by the model. It lists the ids
+    of those that apply, and code prints them word for word.
+- [x] **RPT-4 — Report validators.** (M) (I-6, I-9)
+  - [x] All of the listed checks (`checks.py`, `narrator.py`). Numbers
+    written as words are caught too, as are numbers glued to a
+    placeholder.
+  - [x] *Added:* `wrong_segment`, a right number in a sentence about the
+    wrong segment. *Added to VAL-2:* metrics no finding cites are
+    recomputed as well, since tables show them.
+  - [x] One re-narrate, then the template-only report, marked in the
+    metadata and in the text. The same fallback covers an unavailable LLM
+    and a budget or deadline that runs out while writing.
+  - *Limit:* the causal lint is a word list. It warns, and it misses
+    paraphrases; the human review covers those.
+- [x] **RPT-5 — Renderers.** (M)
+  - [x] Markdown and HTML as listed. *Deviation:* the table is always
+    visible next to its chart, so `<noscript>` only points to it.
+  - [x] The listed rendering tests. The page was also opened in a browser
+    under its CSP, without errors.
+- [x] **RPT-6 — Report endpoints.** (S)
+  - [x] `GET /runs/{id}/report` and `POST /runs/{id}/report`. *Limit:*
+    reports are insert-only, so POST can't replace a template-only report
+    with a narrated one; that needs a new run.
+- [x] **UX-1 — Streamlit "Investigate" tab.** (M) (G-12)
+  - [x] `frontend/investigate.py`, as listed. *Deviation:* "Show evidence"
+    is a switch rather than an expander, because an expander would load
+    every result up front.
+  - [x] Charts via `st.vega_lite_chart`; `tests/test_frontend.py` extended.
+- [x] **EVAL-3 — Report quality gates.** (M)
+  - [x] Golden reports for the milestone run and a template-only one.
+  - [x] Adversarial narrator replays: the four listed and a misattributed
+    figure. The agent cases are now 15.
+  - [x] Per run: coverage (must be 100%), warnings, report tokens. Latency
+    is the whole run's, plus the `aibi.agent.report.duration` metric.
+  - [x] Rubric: `evals/narrative_review.md`. *Open:* its first entry needs
+    a live run.
 
-**Exit = first milestone (§8 of the design doc):** the milestone scenario
-runs end to end in compose and in the Streamlit tab. The report is
-reproducible from stored inputs. Every number in it is traceable. Record
-the demo.
+**Exit = first milestone (§8 of the design doc):** met, with recorded
+model answers. On 2026-12-16 the milestone question ran in the compose
+stack (built image, separate worker, the three restricted roles) and
+completed in about 6 s. Its Markdown was identical to
+`evals/golden_reports/milestone_largest_decline.md`, which serves as the
+record of the demo: Uganda, −83.3 %, 5,190 to 865. The same question was
+also driven through the Streamlit tab in a browser, against the API and
+worker run on the host. Not yet shown: the same with a live model.
+
+---
+
+## Phase 4b — Web app, Streamlit removed 🟠 (L) → `feat(web): replace the Streamlit demo with a web app`
+
+Added 2026-12-16. It ships before Phase 5 so that the oversight screens
+(UX-2) are built once, in the new app. Next.js with TypeScript; the
+reasons are in D-13.
+
+- [ ] **WEB-1 — Scaffold and toolchain.** (S) (D-13)
+  - [ ] `web/`: Next.js (App Router), strict TypeScript, pnpm with a
+    committed lockfile, Node pinned, ESLint and Prettier. Tailwind CSS and
+    shadcn/ui for components, light and dark themes.
+  - [ ] `make web-install`, `web-dev`, `web-check` (lint, types, tests,
+    build). A CI job runs them, and `release-gate` requires it. Dependabot
+    covers npm.
+- [ ] **WEB-2 — Typed API access, with the key on the server.** (M)
+  - [ ] Types generated from the API's OpenAPI schema. CI fails when they
+    are out of date.
+  - [ ] The browser calls only the app's own route handlers, which add
+    `x-api-key`. A test asserts that the key is in no client bundle or
+    response. Only the needed routes are forwarded, never an open proxy.
+  - [ ] State-changing handlers check the request's origin. Error bodies
+    keep the API's message, code and request id.
+- [ ] **WEB-3 — Who may open the app.** (M)
+  - [ ] Whoever can open the app spends its API key's budget, so outside
+    development it refuses to start without sign-in configured (OIDC, with
+    Keycloak as the reference provider). Sessions are `HttpOnly` cookies.
+  - [ ] Document the limit: all users share one API client until per-user
+    identity arrives (the RBAC work in the root `todos.md`).
+- [ ] **WEB-4 — Ask.** (S)
+  - [ ] Parity with the Ask tab: the question, SQL, rows with cursor
+    pagination, a chart, the explanation, assumptions, and the truncation
+    notice.
+- [ ] **WEB-5 — Investigate.** (L)
+  - [ ] Parity with UX-1: submit with `as_of`, live plan and step status,
+    cancel, findings with their evidence, both report profiles, downloads.
+  - [ ] Each run has its own URL, so a reload or a shared link works, and
+    there is a list of past runs. Streamlit has neither.
+  - [ ] The report is drawn from its JSON by typed components. Text from
+    runs is only ever rendered as text (no `dangerouslySetInnerHTML`, I-8),
+    and the hostile strings of RPT-5 are tested here too.
+  - [ ] Charts use the stored Vega-Lite specs with vega-embed, under a CSP
+    without `unsafe-eval`, and each has its table.
+- [ ] **WEB-6 — Tests and accessibility.** (M)
+  - [ ] Vitest and Testing Library for components, with a coverage gate.
+  - [ ] Playwright for the milestone scenario against the API with the
+    replay provider, including cancel, a failed run and a narrow screen.
+    Automated accessibility checks (axe, WCAG 2.2 AA) on every page.
+- [ ] **WEB-7 — Ship it.** (S)
+  - [ ] A non-root image, a `web` service in compose bound to 127.0.0.1
+    with a health check, and the image scanned and published like the
+    API's.
+- [ ] **WEB-8 — Remove Streamlit.** (S) Only once WEB-4 and WEB-5 have
+  parity.
+  - [ ] Delete `frontend/`, `tests/test_frontend.py`, `make run_frontend`
+    and the `frontend` dependency group (Streamlit, pandas, Plotly,
+    requests), with their ruff, mypy and `.dockerignore` entries. Check
+    first that nothing else uses pandas or requests.
+  - [ ] Update the README, `.env.example`, the docs and the design doc's
+    mentions of the Streamlit tab.
+
+**Exit:** the milestone scenario runs in compose through the web app, the
+API key never reaches the browser, and no Streamlit code or dependency is
+left.
 
 ---
 
@@ -522,7 +599,7 @@ the demo.
     path that proceeds after a rejection, and a test asserts it.
   - [ ] An approved plan is executed **as approved**: re-planning after
     approval needs a new approval.
-- [ ] **UX-2 — Oversight in the UI.** (S)
+- [ ] **UX-2 — Oversight in the UI.** (S) In the web app (Phase 4b).
   - [ ] Clarification form, approve/reject buttons with the plan and cost
     shown, and an expiry countdown.
 
@@ -653,8 +730,7 @@ README.
 
 ## Next step
 
-Phase 3, starting with **CALC-1** (the `compute` tool and its closed
-operation set), because validated findings and the report are built on
-its exact numbers. The "type
-mismatch between steps" check deferred from PLAN-3 arrives with the
-`compute` tool.
+Phase 4b, starting with **WEB-1** (the scaffold), then WEB-2 (typed API
+access). It needs no API change: every route the app uses exists. As soon
+as the OpenAI account is funded, run `make eval-agent` and fill in the
+first narrative review.

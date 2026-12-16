@@ -97,6 +97,7 @@ class FakePipeline:
 
 def make_ctx(settings, pipeline, **overrides) -> ToolContext:
     saved: list[Evidence] = []
+    metrics: list[Any] = []
     checks: list[int] = []
     values: dict[str, Any] = {
         "cfg": settings,
@@ -111,10 +112,14 @@ def make_ctx(settings, pipeline, **overrides) -> ToolContext:
         "audit": None,
         "checkpoint": lambda: checks.append(1),
         "save_evidence": saved.append,
+        "load_step": {}.__getitem__,
+        "save_metrics": metrics.extend,
+        "may_follow_up": False,
     }
     values.update(overrides)
     ctx = ToolContext(**values)
     ctx.saved = saved  # type: ignore[attr-defined]
+    ctx.metrics = metrics  # type: ignore[attr-defined]
     ctx.checks = checks  # type: ignore[attr-defined]
     return ctx
 
@@ -134,8 +139,8 @@ MONTHLY_EXPECTS = Expects(period="month", segment="country", measure="revenue")
 def test_the_default_registry_has_the_read_only_tools():
     registry = default_registry()
 
-    assert registry.names == ["describe_scope", "ask_data"]
-    assert "ask_data" in registry and "compute" not in registry
+    assert registry.names == ["describe_scope", "ask_data", "compute"]
+    assert "ask_data" in registry and "forecast" not in registry
     catalogue = registry.catalogue()
     assert "ask_data: Answers one question" in catalogue
     assert '"question"' in catalogue and '"expects"' in catalogue
@@ -623,6 +628,12 @@ def test_failure_summary():
     assert "question: Revenue by region?" in text
     scope = Step(**{**step.__dict__, "input": {}, "tool": "describe_scope"})
     assert "question:" not in summarise_failure(scope, max_chars=2000)
+    computed = Step(
+        **{**step.__dict__, "input": {"op": "total", "input": "s1"}, "tool": "compute"}
+    )
+    assert 'input: {"op":"total","input":"s1"}' in summarise_failure(
+        computed, max_chars=2000
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +653,10 @@ FORBIDDEN_MODULES = (
 def _agent_modules() -> list[Path]:
     return [
         *sorted((ROOT / "tools").glob("*.py")),
+        ROOT / "findings.py",
+        ROOT / "periods.py",
         ROOT / "planner.py",
+        ROOT / "validation.py",
         ROOT / "summary.py",
     ]
 

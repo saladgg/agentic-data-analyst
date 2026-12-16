@@ -65,3 +65,35 @@ WHERE jul > 0
 ORDER BY pct_change DESC
 LIMIT 1
 """
+
+[[facts]]
+id = "top_revenue_segment_2025"
+description = "The customer segment with the largest share of 2025's completed revenue, in percent."
+sql = """
+SELECT c.segment,
+       SUM(oi.quantity * oi.unit_price) AS revenue,
+       SUM(oi.quantity * oi.unit_price) * 100.0 / (
+         SELECT SUM(i.quantity * i.unit_price)
+         FROM orders p JOIN order_items i ON i.order_id = p.id
+         WHERE p.status = 'completed'
+       ) AS share
+FROM customers c
+JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed'
+GROUP BY c.segment
+ORDER BY share DESC
+LIMIT 1
+"""
+
+[[facts]]
+id = "tanzania_revenue_2025"
+description = "Tanzania's completed revenue in 2025. April has none: the planted gap."
+sql = """
+SELECT c.country, SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c
+JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND c.country = 'Tanzania'
+GROUP BY c.country
+"""

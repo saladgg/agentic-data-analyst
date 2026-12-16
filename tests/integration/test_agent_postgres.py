@@ -1,8 +1,8 @@
 """
 Analysis-run storage on a real PostgreSQL (agent backlog RUN-2, RUN-3,
 RUN-5, EVD-1): the migrations, the agent role's privileges in both
-directions (invariant I-4), SKIP LOCKED claiming, insert-only plans and
-evidence, and the audit log's run columns.
+directions (invariant I-4), SKIP LOCKED claiming, insert-only plans,
+evidence, metrics, findings and reports, and the audit log's run columns.
 
 Skipped unless these are set (CI sets them), e.g. against compose:
 
@@ -16,13 +16,16 @@ owner_role set to the owner above); the tests run the migrations.
 """
 
 import os
+from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 
 import pytest
 from ai_bi_analytics.agent import migrate
 from ai_bi_analytics.agent.models import RunStatus, StepStatus, single_question_plan
+from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.service import assert_agent_role_is_safe
-from ai_bi_analytics.agent.store import NewRun, RunStore, agent_tables
+from ai_bi_analytics.agent.store import Analysis, NewRun, RunStore, agent_tables
 from ai_bi_analytics.core.request_context import bind_run
 from ai_bi_analytics.db.session import UnsafeDatabaseRoleError
 from ai_bi_analytics.services.audit import AuditLog, audited
@@ -32,6 +35,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from tests.metric_helpers import make_settings
+from tests.test_agent_store import make_report
 
 OWNER_URL = os.getenv("TEST_POSTGRES_OWNER_URL")
 AGENT_URL = os.getenv("TEST_POSTGRES_AGENT_URL")
@@ -61,7 +65,8 @@ def store(owner):
     with owner.begin() as conn:
         conn.execute(
             text(
-                f"TRUNCATE {SCHEMA}.evidence, {SCHEMA}.plans, "
+                f"TRUNCATE {SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
+                f"{SCHEMA}.evidence, {SCHEMA}.plans, "
                 f"{SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs"
             )
         )
@@ -94,7 +99,7 @@ def test_migrations_match_the_store_tables(owner):
         diff = compare_metadata(context, agent_tables(SCHEMA).metadata)
 
     assert diff == []
-    assert migrate.current(owner, SCHEMA) == "0002_plans_evidence"
+    assert migrate.current(owner, SCHEMA) == "0004_reports"
 
 
 def test_agent_role_holds_run_state_only(owner):
@@ -141,20 +146,32 @@ def test_a_run_lifecycle_as_the_agent_role(store):
         output_tokens=5,
         output={"result": [{"country": "Kenya", "revenue": "1.50"}]},
     )
+    run = store.transition(run, RunStatus.ANALYSING, "w1")
+    run = store.transition(run, RunStatus.REPORTING, "w1")
     run = store.transition(run, RunStatus.COMPLETED, "w1")
 
     assert run.plan == plan and run.usage.tokens == 15
     assert run.started_at is not None and run.started_at.tzinfo is not None
     (step,) = store.list_steps("acme", run.id)
     assert step.output == {"result": [{"country": "Kenya", "revenue": "1.50"}]}
-    assert len(store.list_events("acme", run.id)) == 7
+    assert len(store.list_events("acme", run.id)) == 9
     assert store.list_runs("other") == []
 
 
-def test_plans_and_evidence_are_insert_only_for_the_agent_role(store):
+def test_what_a_run_found_is_insert_only_for_the_agent_role(store):
     from datetime import UTC, datetime
 
-    from ai_bi_analytics.agent.models import Column, Evidence
+    from ai_bi_analytics.agent.models import (
+        Caveat,
+        Column,
+        Denominator,
+        Evidence,
+        Finding,
+        FindingKind,
+        Metric,
+        Undefined,
+        Unit,
+    )
 
     run = store.claim("w1", run_id=queue(store).id)
     run = store.transition(run, RunStatus.PLANNING, "w1")
@@ -184,8 +201,66 @@ def test_plans_and_evidence_are_insert_only_for_the_agent_role(store):
     assert store.add_evidence(run, "w1", evidence, max_run_bytes=1000)
     assert store.get_evidence("acme", run.id, evidence.id) == evidence
 
+    metric = Metric(
+        id="s2m1",
+        run_id=run.id,
+        client_id=run.client_id,
+        step_id="s2",
+        op="period_change",
+        name="pct_change",
+        measure="revenue",
+        unit=Unit.PERCENT,
+        evidence_ids=(evidence.id,),
+        created_at=now,
+        value=Decimal("-83.3333"),
+        segment="Uganda",
+        period="2025-12",
+        comparison_period="2025-07",
+        denominator=Denominator("revenue in 2025-07", Decimal("5190.00")),
+        params={"input": "s1"},
+        caveats=(Caveat("tie", "Two are tied."),),
+    )
+    undefined = replace(
+        metric,
+        id="s2m2",
+        value=None,
+        undefined=Undefined.MISSING_VALUE,
+        denominator=None,
+    )
+    store.add_metrics(run, "w1", (metric, undefined))
+    store.add_metrics(run, "w1", (metric, undefined))  # a retried step
+    assert store.list_metrics("acme", run.id) == [metric, undefined]
+    with store.engine.connect() as conn:  # SQL NULL, not a JSON null
+        nulls = conn.execute(
+            text(f"SELECT count(*) FROM {SCHEMA}.metrics WHERE denominator IS NULL")
+        ).scalar_one()
+    assert nulls == 1
+    finding = Finding(
+        id="f1",
+        run_id=run.id,
+        client_id=run.client_id,
+        kind=FindingKind.ANOMALY,
+        topic="largest_decrease",
+        measure="revenue",
+        metric_ids=("s2m1",),
+        evidence_ids=(evidence.id,),
+        created_at=now,
+        segment="Uganda",
+        validated=True,
+    )
+    run = store.transition(run, RunStatus.EXECUTING, "w1")
+    run = store.transition(run, RunStatus.ANALYSING, "w1")
+    run = store.transition(
+        run, RunStatus.REPORTING, "w1", analysis=Analysis((finding,), [])
+    )
+    report = make_report(run)
+    store.transition(run, RunStatus.COMPLETED, "w1", report=report)
+    assert store.get_report("acme", run.id, Profile.ANALYST) == report
+    assert store.add_report("acme", report) == (report, False)
+    assert store.list_findings("acme", run.id) == [finding]
+
     # UPDATE hits the trigger; DELETE isn't even granted (agent_role.sql).
-    for table in ("plans", "evidence"):
+    for table in ("plans", "evidence", "metrics", "findings", "reports"):
         for statement in (
             f"UPDATE {SCHEMA}.{table} SET client_id = 'intruder'",
             f"DELETE FROM {SCHEMA}.{table}",
@@ -197,7 +272,7 @@ def test_plans_and_evidence_are_insert_only_for_the_agent_role(store):
                 conn.execute(text(statement))
 
 
-def test_migration_0002_round_trips(owner):
+def test_migrations_round_trip(owner):
     schema = "agent_migration_check"
     with owner.begin() as conn:
         conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))

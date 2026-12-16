@@ -22,6 +22,7 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
             "objective_restated": extra.get("objective_restated", "restated"),
             "assumptions": extra.get("assumptions", []),
             "limitation": limitation,
+            "period": extra.get("period", {"from": None, "to": None}),
             "steps": [
                 {
                     "id": step.get("id", f"s{i}"),
@@ -33,10 +34,27 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
                         "measure": None,
                         **step.get("expects", {}),
                     },
+                    "compute": step.get("compute"),
                     "depends_on": step.get("depends_on", []),
                 }
                 for i, step in enumerate(steps, 1)
             ],
+        }
+    )
+
+
+def narrative_json(**parts) -> str:
+    """A narrator answer; ``recommendations`` as (text, finding ids) pairs."""
+    return json.dumps(
+        {
+            "summary": parts.get("summary", []),
+            "interpretation": parts.get("interpretation", []),
+            "recommendations": [
+                {"text": text, "finding_ids": ids}
+                for text, ids in parts.get("recommendations", [])
+            ],
+            "next_questions": parts.get("next_questions", []),
+            "caveats": parts.get("caveats", []),
         }
     )
 
@@ -47,6 +65,8 @@ class FakeProvider:
     A ``ChatProvider``: SQL-generation requests (response format
     ``sql_query``) get ``sql``, planner requests (``analysis_plan``) get
     the next of ``plans`` (by default: ask the objective as one question),
+    narrator requests (``report_narrative``) the next of ``narratives`` (by
+    default something the checks reject, so the report uses templates),
     and everything else gets ``explanation``. ``sql`` is sent as-is: plain
     SQL exercises the fallback parser, a JSON string the structured-output
     path. Every call is recorded.
@@ -55,6 +75,7 @@ class FakeProvider:
     sql: str = DEFAULT_SQL
     explanation: str = DEFAULT_EXPLANATION
     plans: list[str] = field(default_factory=list)
+    narratives: list[str] = field(default_factory=list)
     usage: LLMUsage = field(default_factory=lambda: LLMUsage(10, 5))
     calls: list[dict] = field(default_factory=list)
     closed: bool = False
@@ -82,6 +103,8 @@ class FakeProvider:
             text = self.explanation
         elif response_format.name == "analysis_plan":
             text = self.plans.pop(0) if self.plans else self._echo_plan(prompt)
+        elif response_format.name == "report_narrative":
+            text = self.narratives.pop(0) if self.narratives else "no narrative"
         else:
             text = self.sql
         return Completion(text, self.usage)
@@ -117,6 +140,10 @@ class FakeProvider:
     @property
     def plan_calls(self) -> list[dict]:
         return self._named("analysis_plan")
+
+    @property
+    def narrate_calls(self) -> list[dict]:
+        return self._named("report_narrative")
 
     @property
     def explain_calls(self) -> list[dict]:

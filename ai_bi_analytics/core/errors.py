@@ -104,6 +104,17 @@ class EvidenceNotFoundError(AppError):
     default_message = "No such evidence in this run."
 
 
+class ReportNotFoundError(AppError):
+    """The run has no such report: unfinished, failed, or not generated."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "report_not_found"
+    default_message = (
+        "This run has no such report. Reports exist once a run has completed; "
+        "POST generates another profile."
+    )
+
+
 class RunNotCancellableError(AppError):
     status_code = status.HTTP_409_CONFLICT
     code = "run_not_cancellable"

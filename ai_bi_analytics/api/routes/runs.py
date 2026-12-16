@@ -1,20 +1,27 @@
 """
-Analysis runs (agent backlog RUN-7, RUN-9). Mounted under /api/v1 only when
-AGENT_ENABLED.
+Analysis runs (agent backlog RUN-7, RUN-9, VAL-1, RPT-6). Mounted under
+/api/v1 only when AGENT_ENABLED.
 
-Submitting and cancelling count against the client's rate limit. Reading a
-run doesn't: clients poll, and a poll is a single indexed read. Every
-read is scoped to the calling client; another client's run is 404.
+Submitting, cancelling and generating a report count against the client's
+rate limit. Reading a run doesn't: clients poll, and a poll is a single
+indexed read. Every read is scoped to the calling client; another client's run is 404.
 """
 
 import uuid
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
 
 from ai_bi_analytics.agent.models import RunStatus
-from ai_bi_analytics.agent.service import AgentServices, submit_run
+from ai_bi_analytics.agent.report.models import Profile, Report
+from ai_bi_analytics.agent.report.render import render_html, render_markdown
+from ai_bi_analytics.agent.service import (
+    AgentServices,
+    generate_report,
+    submit_run,
+)
 from ai_bi_analytics.api.deps import (
     get_agent,
     get_app_settings,
@@ -32,6 +39,10 @@ from ai_bi_analytics.schemas.runs import (
     EvidenceDetail,
     EvidenceListResponse,
     EvidenceOut,
+    FindingListResponse,
+    FindingOut,
+    MetricListResponse,
+    MetricOut,
     PlanHistoryResponse,
     PlanOut,
     RunListResponse,
@@ -166,6 +177,100 @@ def get_evidence(
         principal.client_id, str(run_id), str(evidence_id)
     )
     return EvidenceDetail.from_evidence(evidence)
+
+
+@router.get("/runs/{run_id}/metrics", response_model=MetricListResponse)
+def list_metrics(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> MetricListResponse:
+    """Every number the run computed, with the evidence behind it."""
+    metrics = agent.store.list_metrics(principal.client_id, str(run_id))
+    return MetricListResponse(metrics=[MetricOut.from_metric(m) for m in metrics])
+
+
+@router.get("/runs/{run_id}/findings", response_model=FindingListResponse)
+def list_findings(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> FindingListResponse:
+    """What the run found, once it has finished; empty until then."""
+    findings = agent.store.list_findings(principal.client_id, str(run_id))
+    metrics = {
+        m.id: m for m in agent.store.list_metrics(principal.client_id, str(run_id))
+    }
+    return FindingListResponse(
+        findings=[FindingOut.from_finding(f, metrics) for f in findings]
+    )
+
+
+class ReportFormat(StrEnum):
+    JSON = "json"
+    MARKDOWN = "markdown"
+    HTML = "html"
+
+
+RENDERERS = {
+    ReportFormat.MARKDOWN: (render_markdown, "text/markdown", "md"),
+    ReportFormat.HTML: (render_html, "text/html", "html"),
+}
+
+
+@router.get(
+    "/runs/{run_id}/report",
+    response_model=Report,
+    responses={
+        200: {
+            "description": "The report; Markdown and HTML come as downloads.",
+            "content": {"text/markdown": {}, "text/html": {}},
+        }
+    },
+)
+def get_report(
+    run_id: uuid.UUID,
+    format: ReportFormat = ReportFormat.JSON,
+    profile: Profile = Profile.ANALYST,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> Report | Response:
+    """
+    The run's report, rendered from what is stored. 404 until the run has
+    completed. Every run gets the ``analyst`` profile; POST makes others.
+    """
+    report = agent.store.get_report(principal.client_id, str(run_id), profile)
+    if format is ReportFormat.JSON:
+        return report
+    render, media_type, extension = RENDERERS[format]
+    # A download, not a page: this origin's CSP blocks the page's charts,
+    # and the file carries its own.
+    filename = f"report-{run_id}-{profile}.{extension}"
+    return Response(
+        render(report),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post(
+    "/runs/{run_id}/report",
+    status_code=201,
+    response_model=Report,
+    responses={200: {"description": "That report already existed."}},
+)
+def create_report(
+    run_id: uuid.UUID,
+    response: Response,
+    profile: Profile = Profile.EXECUTIVE,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+) -> Report:
+    """Makes another profile from the stored report: no query, no model."""
+    report, created = generate_report(agent, principal.client_id, str(run_id), profile)
+    if not created:
+        response.status_code = 200
+    return report
 
 
 @router.get("/runs/{run_id}/events", response_model=EventListResponse)

@@ -6,24 +6,40 @@ Postgres-specific parts (SKIP LOCKED, the roles).
 """
 
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import pytest
 from ai_bi_analytics.agent.models import (
     ACTIVE,
     TERMINAL,
     TRANSITIONS,
+    Caveat,
+    Denominator,
+    Finding,
+    FindingKind,
     IllegalTransitionError,
+    Metric,
     Plan,
     PlanStep,
     RunStatus,
     RunUsage,
     StepStatus,
+    Undefined,
+    Unit,
     check_transition,
     single_question_plan,
 )
-from ai_bi_analytics.agent.store import NewRun, StaleRunError, aware
+from ai_bi_analytics.agent.report.models import (
+    ModelIds,
+    NarrativeInfo,
+    Profile,
+    Report,
+    ReportMetadata,
+)
+from ai_bi_analytics.agent.store import Analysis, NewRun, StaleRunError, aware
 from ai_bi_analytics.core.errors import (
     IdempotencyConflictError,
+    ReportNotFoundError,
     RunNotCancellableError,
     RunNotFoundError,
     TooManyActiveRunsError,
@@ -411,6 +427,168 @@ def make_evidence(run, step_id="s1", size=100, **overrides):
     return Evidence(**values)
 
 
+def make_metric(run, evidence, **overrides):
+    values = {
+        "id": "s2m1",
+        "run_id": run.id,
+        "client_id": run.client_id,
+        "step_id": "s2",
+        "op": "total",
+        "name": "total",
+        "measure": "revenue",
+        "unit": Unit.MEASURE,
+        "evidence_ids": (evidence.id,),
+        "created_at": datetime(2025, 12, 1, tzinfo=UTC),
+        "value": Decimal("0.10"),
+        "caveats": (Caveat("missing_periods", "No April."),),
+    }
+    values.update(overrides)
+    return Metric(**values)
+
+
+def make_finding(run, evidence, **overrides):
+    values = {
+        "id": "f1",
+        "run_id": run.id,
+        "client_id": run.client_id,
+        "kind": FindingKind.OBSERVATION,
+        "topic": "total",
+        "measure": "revenue",
+        "metric_ids": ("s2m1",),
+        "evidence_ids": (evidence.id,),
+        "created_at": datetime(2025, 12, 1, tzinfo=UTC),
+        "validated": True,
+        "caveats": (Caveat("missing_periods", "No April."),),
+    }
+    values.update(overrides)
+    return Finding(**values)
+
+
+def analyse(store, run, *findings):
+    """Ends a run in planning with these findings."""
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = store.transition(run, status, OWNER)
+    checks = [{"check": "recompute", "outcome": "ok", "details": []}]
+    run = store.transition(
+        run, RunStatus.REPORTING, OWNER, analysis=Analysis(findings, checks)
+    )
+    return store.transition(run, RunStatus.COMPLETED, OWNER)
+
+
+def test_metrics_and_findings_round_trip(store):
+    run = planning(store)
+    evidence = make_evidence(run)
+    total = make_metric(run, evidence)
+    change = make_metric(
+        run,
+        evidence,
+        id="s2m2",
+        name="pct_change",
+        unit=Unit.PERCENT,
+        value=None,
+        undefined=Undefined.ZERO_DENOMINATOR,
+        segment="Kenya",
+        period="2025-12",
+        comparison_period="2025-07",
+        denominator=Denominator("revenue in 2025-07", Decimal("0.00")),
+        source_metric_id="s1m1",
+        params={"rank": 1},
+        caveats=(),
+    )
+
+    store.add_metrics(run, OWNER, (total, change))
+    store.add_metrics(run, OWNER, (total, change))  # a step retried after a crash
+    finding = make_finding(run, evidence)
+    run = analyse(store, run, finding)
+
+    assert store.list_metrics("acme", run.id) == [total, change]
+    assert str(store.run_metrics(run)[0].value) == "0.10"  # exact
+    assert store.list_findings("acme", run.id) == [finding]
+    (event,) = (e for e in store.list_events("acme", run.id) if e.type == "validation")
+    assert event.payload["findings"] == 1
+    for read in (store.list_metrics, store.list_findings):
+        with pytest.raises(RunNotFoundError):
+            read("intruder", run.id)
+
+
+def test_metrics_need_the_lease(store):
+    run = planning(store)
+    with pytest.raises(StaleRunError):
+        store.add_metrics(run, "worker-b", (make_metric(run, make_evidence(run)),))
+
+
+def test_a_lost_lease_stores_no_findings(store):
+    run = planning(store)
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = store.transition(run, status, OWNER)
+    finding = make_finding(run, make_evidence(run))
+
+    with pytest.raises(StaleRunError):
+        store.transition(
+            run, RunStatus.REPORTING, "worker-b", analysis=Analysis((finding,), [])
+        )
+
+    assert store.list_findings("acme", run.id) == []
+
+
+def make_report(run, profile=Profile.ANALYST, **overrides):
+    """The smallest report there is: the store doesn't look inside."""
+    values = {
+        "run_id": run.id,
+        "client_id": run.client_id,
+        "objective": run.objective,
+        "profile": profile,
+        "renderer_version": 1,
+        "as_of": run.as_of,
+        "generated_at": datetime(2026, 1, 1, tzinfo=UTC),
+        "narrative": NarrativeInfo(source="template", fallback_reason="rejected"),
+        "models": ModelIds(plan="m"),
+        "evidence": (),
+        **overrides,
+    }
+    return Report(metadata=ReportMetadata(**values), sections=())
+
+
+def reporting(store):
+    run = planning(store)
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING, RunStatus.REPORTING):
+        run = store.transition(run, status, OWNER)
+    return run
+
+
+def test_a_run_completes_with_its_report(store):
+    run = reporting(store)
+    report = make_report(run)
+
+    with pytest.raises(StaleRunError):
+        store.transition(run, RunStatus.COMPLETED, "worker-b", report=report)
+    with pytest.raises(ReportNotFoundError):
+        store.get_report("acme", run.id, Profile.ANALYST)
+
+    store.transition(run, RunStatus.COMPLETED, OWNER, report=report)
+
+    assert store.get_report("acme", run.id, Profile.ANALYST) == report
+    with pytest.raises(ReportNotFoundError):
+        store.get_report("acme", run.id, Profile.EXECUTIVE)
+    with pytest.raises(RunNotFoundError):
+        store.get_report("intruder", run.id, Profile.ANALYST)
+    (event,) = (e for e in store.list_events("acme", run.id) if e.type == "report")
+    assert event.payload["narrative"] == "template"
+    assert event.payload["fallback_reason"] == "rejected"
+
+
+def test_the_first_report_of_a_profile_stays(store):
+    """Reports are insert-only: two requests at once get the same one."""
+    run = reporting(store)
+    first = make_report(run, Profile.EXECUTIVE)
+    later = make_report(
+        run, Profile.EXECUTIVE, generated_at=datetime(2026, 2, 1, tzinfo=UTC)
+    )
+
+    assert store.add_report("acme", first) == (first, True)
+    assert store.add_report("acme", later) == (first, False)
+
+
 def planning(store):
     run = store.claim(OWNER, run_id=submit(store).id)
     return store.transition(run, RunStatus.PLANNING, OWNER)
@@ -526,13 +704,16 @@ def test_failed_steps_are_listed_for_replanning(store):
     assert (failed.step_id, failed.error_code) == ("s1", "query_failed")
 
 
-@pytest.mark.parametrize("table", ["plans", "evidence"])
-def test_plans_and_evidence_are_insert_only(store, table):
+@pytest.mark.parametrize("table", ["plans", "evidence", "metrics", "findings"])
+def test_what_a_run_found_is_insert_only(store, table):
     from sqlalchemy import delete, update
 
     run = planning(store)
     run = store.save_plan(run, single_question_plan("q"), OWNER)
-    store.add_evidence(run, OWNER, make_evidence(run), max_run_bytes=1000)
+    evidence = make_evidence(run)
+    store.add_evidence(run, OWNER, evidence, max_run_bytes=1000)
+    store.add_metrics(run, OWNER, (make_metric(run, evidence),))
+    analyse(store, run, make_finding(run, evidence))
     target = getattr(store.tables, table)
 
     for statement in (

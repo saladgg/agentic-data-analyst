@@ -6,6 +6,7 @@ and stops on cancellation, budget, deadline or a lost lease, including
 between two LLM calls of one step (invariant I-7).
 """
 
+import re
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -21,17 +22,22 @@ from ai_bi_analytics.agent.models import (
     StepStatus,
     single_question_plan,
 )
+from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.runner import trace_links
 from ai_bi_analytics.agent.store import NewRun
 from ai_bi_analytics.agent.tools import ToolError, ToolErrorCode
-from ai_bi_analytics.core.errors import LLMUnavailableError, RunStoppedError
+from ai_bi_analytics.core.errors import (
+    LLMUnavailableError,
+    ReportNotFoundError,
+    RunStoppedError,
+)
 from ai_bi_analytics.services.audit import AuditLog, audit_table
 from ai_bi_analytics.services.llm_client import LLMUsage
 from opentelemetry import propagate, trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from sqlalchemy import create_engine, select, update
 
-from tests.fakes import FakeProvider, plan_json
+from tests.fakes import FakeProvider, narrative_json, plan_json
 
 GOOD_SQL = "SELECT name FROM products"
 # Out of scope: the guard rejects it, and self-correction asks again.
@@ -128,6 +134,10 @@ def test_run_completes_through_the_query_pipeline(agent, fake_llm):
         "status",
         "step_started",
         "step_finished",
+        "status",
+        "validation",
+        "status",  # reporting
+        "report",
         "status",
     ]
 
@@ -655,3 +665,354 @@ def test_guarded_provider_checks_before_each_call_and_sums_usage():
     assert guarded.usage == LLMUsage(20, 10)
     assert guarded.name == "fake"
     assert not inner.closed
+
+
+# ---------------------------------------------------------------------------
+# Computing and analysing (agent backlog CALC-1, VAL-1, VAL-2)
+# ---------------------------------------------------------------------------
+
+PER_MONTH = {"period": "month", "segment": "country", "measure": "revenue"}
+
+
+def sql_rows(*rows):
+    """A query with fixed rows (the store's test data isn't visible to runs)."""
+    return " UNION ALL ".join(
+        f"SELECT '{month}' AS month, '{country}' AS country, {revenue} AS revenue "
+        "FROM (SELECT COUNT(*) AS n FROM products) AS one"
+        for month, country, revenue in rows
+    )
+
+
+FULL = sql_rows(
+    ("2025-07", "Kenya", 10),
+    ("2025-12", "Kenya", 20),
+    ("2025-07", "Uganda", 10),
+    ("2025-12", "Uganda", 1),
+)
+SHORT = sql_rows(("2025-07", "Kenya", 10), ("2025-07", "Uganda", 10))
+CHANGE = {
+    "op": "period_change",
+    "input": "s1",
+    "from_period": "2025-07",
+    "to_period": "2025-12",
+}
+
+
+def change_plan(question="Revenue per country per month?", ids="abc"):
+    ask, change, rank = ids
+    return plan_json(
+        {"id": ask, "question": question, "expects": PER_MONTH},
+        {"id": change, "tool": "compute", "compute": {**CHANGE, "input": ask}},
+        {
+            "id": rank,
+            "tool": "compute",
+            "compute": {
+                "op": "rank",
+                "input": change,
+                "by": "pct_change",
+                "order": "asc",
+                "top": 1,
+            },
+        },
+        period={"from": "2025-07-01", "to": "2025-12-31"},
+    )
+
+
+def validation_event(agent, run):
+    (event,) = [
+        e for e in agent.store.list_events("acme", run.id) if e.type == "validation"
+    ]
+    return event.payload
+
+
+def test_a_run_finds_the_largest_decline(agent, fake_llm):
+    fake_llm.sql = FULL
+    fake_llm.plans = [change_plan()]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    (finding,) = agent.store.list_findings("acme", run.id)
+    metrics = {m.id: m for m in agent.store.list_metrics("acme", run.id)}
+    headline = metrics[finding.metric_ids[0]]
+    assert (finding.topic, finding.segment, finding.validated) == (
+        "largest_decrease",
+        "Uganda",
+        True,
+    )
+    assert (headline.name, headline.value) == ("pct_change", -90)
+    (evidence,) = agent.store.list_evidence("acme", run.id)
+    assert finding.evidence_ids == (evidence.id,)
+    payload = validation_event(agent, run)
+    assert payload["findings"] == 1
+    assert {c["check"]: c["outcome"] for c in payload["checks"]} == {
+        "evidence": "ok",
+        "recompute": "ok",
+        "denominator": "ok",
+        "coverage": "caveat",  # August to November
+        "comparison_period": "ok",
+        "freshness": "ok",
+        "contradiction": "ok",
+    }
+    step = agent.store.list_steps("acme", run.id)[1]
+    assert step.output["op"] == "period_change"
+    assert len(step.output["metric_ids"]) == 8
+    assert len(fake_llm.sql_calls) == 1 and step.input_tokens == 0
+
+
+def test_a_missing_period_gets_one_follow_up_question(agent):
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            answers=[SHORT, FULL],
+            plans=[change_plan(), change_plan("Revenue, December included?")],
+        ),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    assert run.replans == 1
+    prompt = provider.plan_calls[1]["prompt"]
+    assert "insufficient_evidence: s1 has no data for 2025-12" in prompt
+    assert '"op":"period_change"' in prompt
+    # The re-planned compute steps follow their renumbered inputs.
+    assert [s.input.get("input") for s in run.plan.steps] == [None, "s3", "s4"]
+    assert len(agent.store.list_findings("acme", run.id)) == 1
+
+
+def test_data_that_stays_missing_is_a_limitation_not_a_loop(agent):
+    use_provider(
+        agent,
+        HookedProvider(answers=[SHORT, SHORT], plans=[change_plan(), change_plan()]),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    assert run.replans == 1
+    findings = agent.store.list_findings("acme", run.id)
+    assert {f.kind.value for f in findings} == {"limitation"}
+
+
+def test_a_replan_sees_the_metrics_so_far(agent):
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            answers=[FULL, BAD_SQL, BAD_SQL],
+            plans=[
+                plan_json(
+                    {"question": "Revenue?", "expects": PER_MONTH},
+                    {"tool": "compute", "compute": CHANGE},
+                    {"question": "Secrets?", "depends_on": ["s2"]},
+                ),
+                # Ranks what the first plan computed.
+                plan_json(
+                    {
+                        "id": "n1",
+                        "tool": "compute",
+                        "compute": {
+                            "op": "rank",
+                            "input": "s2",
+                            "by": "pct_change",
+                            "order": "desc",
+                            "top": 1,
+                        },
+                    }
+                ),
+            ],
+        ),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    prompt = provider.plan_calls[1]["prompt"]
+    assert "step s2 (compute)" in prompt and "metrics: 8" in prompt
+    assert "value (Kenya, 2025-07): 10" in prompt
+    (finding,) = agent.store.list_findings("acme", run.id)
+    assert (finding.topic, finding.segment) == ("largest_increase", "Kenya")
+
+
+def test_a_wrong_number_fails_the_run(agent, fake_llm, monkeypatch):
+    """I-9: a run can't complete with a critical validation failure."""
+    from ai_bi_analytics.agent.tools import compute
+
+    monkeypatch.setattr(compute, "percent", lambda part, whole: part)
+    fake_llm.sql = FULL
+    fake_llm.plans = [change_plan()]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "validation_failed")
+    assert run.error_message == "The findings didn't pass validation (recompute)."
+    # What was found is kept, marked as not valid.
+    (finding,) = agent.store.list_findings("acme", run.id)
+    assert not finding.validated
+    assert validation_event(agent, run)["checks"][1]["outcome"] == "failed"
+
+
+def test_a_run_resumed_while_analysing_finishes(agent, fake_llm):
+    run = planned(agent, Plan((), limitation="Nothing to ask."))
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = agent.store.transition(run, status, agent.runner.owner)
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert fake_llm.calls == []
+    assert validation_event(agent, run)["findings"] == 0
+
+
+def test_a_run_cancelled_before_analysis_is_cancelled(agent):
+    run = planned(agent, Plan((), limitation="Nothing to ask."))
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = agent.store.transition(run, status, agent.runner.owner)
+    agent.store.request_cancel("acme", run.id)
+
+    assert agent.runner.execute(run).status is RunStatus.CANCELLED
+
+
+def test_follow_ups_need_room(agent):
+    run = planned(agent)
+    assert agent.runner._may_follow_up(run)
+
+    configure(agent, agent_max_replans=0)
+    assert not agent.runner._may_follow_up(run)
+
+    configure(agent, agent_max_replans=2)
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_ask_data_calls=0)
+    assert not agent.runner._may_follow_up(run)
+
+
+# ---------------------------------------------------------------------------
+# The report (RPT-3, RPT-4)
+# ---------------------------------------------------------------------------
+
+
+# Uganda's change is the finding: s2's third and fourth metrics or so; the
+# tests read its id from the prompt, as the narrator does.
+def narrative(prompt):
+    metric = re.search(r"\{\{m:\w+\}\}", prompt)[0]
+    caveats = re.findall(r"^  (c\d+): ", prompt, re.M)
+    return narrative_json(
+        summary=[f"The largest change is {metric} ({{{{e:E1}}}})."],
+        interpretation=["It stands out."],
+        caveats=caveats,
+    )
+
+
+@dataclass
+class NarratingProvider(FakeProvider):
+    """Rejects nothing: answers from the prompt, after ``bad`` answers."""
+
+    bad: int = 0
+
+    def complete(self, **kwargs):
+        if "report_narrative" in str(kwargs["response_format"]):
+            rejected = len(self.narrate_calls) < self.bad
+            answer = "not json" if rejected else narrative(kwargs["prompt"])
+            self.narratives = [answer]
+        return super().complete(**kwargs)
+
+
+def analysed(agent, provider):
+    """A claimed run whose plan gives the narrator a finding to write about."""
+    provider.plans = [change_plan()]
+    provider.sql = FULL
+    use_provider(agent, provider)
+    return claimed(agent)
+
+
+def report_of(agent, run):
+    return agent.store.get_report("acme", run.id, Profile.ANALYST)
+
+
+def test_the_narrators_prose_is_stored_and_charged(agent):
+    run = analysed(agent, NarratingProvider(bad=1))
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    meta = report_of(agent, run).metadata
+    assert (meta.narrative.source, meta.narrative.attempts) == ("model", 2)
+    assert meta.narrative.rejected == ("invalid_answer",)
+    assert meta.models.narrate == agent.runner.deps.cfg.llm_narrate_model
+    # Plan, SQL and both narrator calls, at 10 + 5 tokens each.
+    assert (meta.narrative.input_tokens, meta.narrative.output_tokens) == (20, 10)
+    assert (run.usage.input_tokens, run.usage.output_tokens) == (40, 20)
+
+
+def test_a_run_without_findings_asks_no_narrator(agent, fake_llm):
+    fake_llm.sql = GOOD_SQL
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert fake_llm.narrate_calls == []
+    assert report_of(agent, run).metadata.narrative.fallback_reason == "no_findings"
+
+
+def test_an_unavailable_narrator_costs_the_prose_not_the_run(agent):
+    class Down(FakeProvider):
+        def complete(self, **kwargs):
+            if "report_narrative" in str(kwargs["response_format"]):
+                raise LLMUnavailableError()
+            return super().complete(**kwargs)
+
+    run = agent.runner.execute(analysed(agent, Down()))
+
+    assert run.status is RunStatus.COMPLETED
+    narrative = report_of(agent, run).metadata.narrative
+    assert (narrative.source, narrative.fallback_reason) == (
+        "template",
+        "llm_unavailable",
+    )
+
+
+def test_a_budget_spent_on_the_prose_still_gets_a_report(agent):
+    """The numbers are paid for: only the prose is left out."""
+    provider = NarratingProvider(bad=2)
+    run = analysed(agent, provider)
+    # The planner's call, the step's, and one of the narrator's two.
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_tokens=45)
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert len(provider.narrate_calls) == 1
+    assert run.usage.tokens == 45
+    reason = report_of(agent, run).metadata.narrative.fallback_reason
+    assert reason == "budget_exhausted"
+
+
+def test_cancelling_while_the_report_is_written(agent):
+    provider = HookedProvider(hook_on=("report_narrative",))
+    run = analysed(agent, provider)
+    provider.narratives = ["not json", "not json"]
+    provider.hook = lambda: agent.store.request_cancel("acme", run.id)
+
+    done = agent.runner.execute(run)
+
+    assert done.status is RunStatus.CANCELLED
+    assert len(provider.narrate_calls) == 1  # not asked again
+    assert done.usage.input_tokens == 30  # what was spent is charged
+    with pytest.raises(ReportNotFoundError):
+        report_of(agent, run)
+
+
+def test_a_run_resumes_in_reporting(agent):
+    """A worker that died while writing: the next one only writes."""
+    provider = FakeProvider()
+    run = analysed(agent, provider)
+    complete = agent.runner._report
+    agent.runner._report = lambda run: run  # dies here
+    stopped = agent.runner.execute(run)
+    assert stopped.status is RunStatus.REPORTING
+    agent.runner._report = complete
+
+    done = agent.runner.execute(stopped)
+
+    assert done.status is RunStatus.COMPLETED
+    assert (len(provider.plan_calls), len(provider.sql_calls)) == (1, 1)
+    assert len(agent.store.list_findings("acme", run.id)) == 1
+    assert report_of(agent, run).metadata.run_id == run.id

@@ -1,0 +1,133 @@
+{% macro show(spans) %}
+{%- for span in spans -%}
+{%- if span.kind == "metric" -%}
+<strong class="num" title="Metric {{ span.ref }}">{{ span.text }}</strong>
+{%- elif span.kind == "evidence" and anchors -%}
+<a href="#{{ span.text }}">{{ span.text }}</a>
+{%- else -%}
+{{ span.text }}
+{%- endif -%}
+{%- endfor -%}
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{ csp }}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Analysis report</title>
+<style>
+:root { color-scheme: light; --ink: #191919; --muted: #5f5f5f; --line: #e2e2e2; --accent: #1b64be; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 56rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; overflow-wrap: anywhere; }
+h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 .5rem; }
+h2 { font-size: 1.2rem; margin: 2.5rem 0 .75rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+h3 { font-size: 1rem; margin: 1.25rem 0 .35rem; }
+p { margin: 0 0 .75rem; max-width: 44rem; }
+ul { margin: 0 0 1rem; padding-left: 1.25rem; max-width: 44rem; }
+li { margin: .25rem 0; }
+a { color: var(--accent); }
+.objective { color: var(--muted); font-size: 1.05rem; }
+.finding { margin: 0 0 1.25rem; }
+.finding h3 { margin-top: 0; }
+.finding p { margin-bottom: .25rem; }
+.tag, .note, .caveats, footer { color: var(--muted); font-size: .875rem; }
+.tag { font-weight: normal; }
+.scroll { overflow-x: auto; margin: 0 0 .5rem; }
+table { border-collapse: collapse; min-width: 50%; font-size: .9rem; }
+caption { text-align: left; font-weight: 600; padding: .25rem 0 .5rem; }
+th, td { text-align: left; padding: .4rem .9rem .4rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.r { text-align: right; font-variant-numeric: tabular-nums; }
+figure { margin: 1.5rem 0; }
+.plot { width: 100%; }
+figcaption { color: var(--muted); font-size: .875rem; }
+figure.drawn figcaption { display: none; }
+pre { background: #f6f6f6; padding: .9rem 1rem; white-space: pre-wrap; font-size: .8rem; line-height: 1.5; }
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+footer p { margin: 0 0 .25rem; max-width: none; }
+@media print { main { padding: 0; max-width: none; } h2 { break-after: avoid; } figure, tr { break-inside: avoid; } }
+</style>
+{% for script in scripts %}
+<script src="{{ script.url }}" integrity="{{ script.integrity }}" crossorigin="anonymous"></script>
+{% endfor %}
+</head>
+<body>
+<main>
+<h1>Analysis report</h1>
+<p class="objective">{{ report.metadata.objective }}</p>
+{% for section in report.sections %}
+<section aria-labelledby="{{ section.key }}">
+<h2 id="{{ section.key }}">{{ section.title }}</h2>
+{% for block in section.blocks %}
+{% if block.type == "paragraph" %}
+<p>{{ show(block.spans) }}</p>
+{% elif block.type == "list" %}
+<h3>{{ block.title }}</h3>
+<ul>
+{% for item in block["items"] %}
+<li>{{ show(item) }}</li>
+{% endfor %}
+</ul>
+{% elif block.type == "finding" %}
+<div class="finding">
+<h3>{{ show(block.title) }} <span class="tag">{{ block.id }}, {{ block.kind }}</span></h3>
+<p>{{ show(block.statement) }}</p>
+{% if block.caveats %}
+<ul class="caveats">
+{% for caveat in block.caveats %}
+<li>Caveat: {{ caveat }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% elif block.type == "table" %}
+<div class="scroll" role="region" tabindex="0" aria-label="{{ block.title }}">
+<table>
+<caption>{{ block.title }}{% if block.evidence %} <span class="tag">{{ show(block.evidence) }}</span>{% endif %}</caption>
+<thead><tr>
+{% for column in block.columns %}
+<th scope="col"{% if column.numeric %} class="r"{% endif %}>{{ column.name }}</th>
+{% endfor %}
+</tr></thead>
+<tbody>
+{% for row in block.rows %}
+<tr>{% for cell in row %}<td{% if block.columns[loop.index0].numeric %} class="r"{% endif %}{% if cell.metric_id %} title="Metric {{ cell.metric_id }}"{% endif %}>{{ cell.text }}</td>{% endfor %}</tr>
+{% else %}
+<tr><td colspan="{{ block.columns|length }}">No rows.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if block.note %}
+<p class="note">{{ block.note }}</p>
+{% endif %}
+{% elif block.type == "chart" %}
+<figure class="chart">
+<div class="plot" role="img" aria-label="{{ block.description }}"></div>
+<figcaption>{{ block.description }}</figcaption>
+<noscript><p class="note">Charts need JavaScript. The table below has the same numbers.</p></noscript>
+<script type="application/json">{{ block.spec|tojson }}</script>
+</figure>
+{% elif block.type == "code" %}
+<h3{% if block.title and block.title[0].kind == "evidence" %} id="{{ block.title[0].text }}"{% endif %}>
+{%- for span in block.title %}{{ span.text }}{% endfor -%}
+</h3>
+<pre><code>{{ block.code }}</code></pre>
+{% endif %}
+{% endfor %}
+</section>
+{% endfor %}
+<footer>
+{% for text in footer %}
+<p>{{ text }}</p>
+{% endfor %}
+</footer>
+</main>
+{% if scripts %}
+<script>{{ draw_script }}</script>
+{% endif %}
+</body>
+</html>

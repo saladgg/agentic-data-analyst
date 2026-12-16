@@ -91,6 +91,19 @@ agent_steps = _meter.create_counter(
     "aibi.agent.steps",
     description="Executed run steps, by tool and outcome (ok or an error code).",
 )
+agent_validations = _meter.create_counter(
+    "aibi.agent.validations",
+    description="Validation checks on runs' findings, by check and outcome.",
+)
+agent_reports = _meter.create_counter(
+    "aibi.agent.reports",
+    description="Reports built, by narrative (model or template) and reason.",
+)
+agent_report_duration = _meter.create_histogram(
+    "aibi.agent.report.duration",
+    unit="s",
+    description="Time to narrate and build a run's report.",
+)
 agent_run_tokens = _meter.create_counter(
     "aibi.agent.run.tokens",
     unit="{token}",

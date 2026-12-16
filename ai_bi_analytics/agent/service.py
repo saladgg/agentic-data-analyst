@@ -17,10 +17,13 @@ from sqlalchemy.engine import make_url
 
 from ai_bi_analytics.agent.migrate import schema_for
 from ai_bi_analytics.agent.models import Run
+from ai_bi_analytics.agent.report.build import for_profile
+from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.agent.runner import RunnerDeps, RunRunner, pipeline_builder
 from ai_bi_analytics.agent.store import NewRun, RunStore
 from ai_bi_analytics.agent.worker import Worker, worker_owner
 from ai_bi_analytics.core.config import Settings
+from ai_bi_analytics.core.errors import ReportNotFoundError
 from ai_bi_analytics.db.session import (
     DEVELOPMENT_ENV,
     ROLE_PRIVILEGE_QUERY,
@@ -118,6 +121,24 @@ def submit_run(
         ),
         max_active=cfg.agent_max_active_runs_per_client,
     )
+
+
+def generate_report(
+    agent: AgentServices, client_id: str, run_id: str, profile: Profile
+) -> tuple[Report, bool]:
+    """
+    Another profile of a completed run's report, made from the stored one:
+    no query, no model. Returns it and whether it is new.
+
+    Raises:
+        RunNotFoundError, ReportNotFoundError (the run hasn't completed).
+    """
+    store = agent.store
+    try:
+        return store.get_report(client_id, run_id, profile), False
+    except ReportNotFoundError:
+        full = store.get_report(client_id, run_id, Profile.ANALYST)
+    return store.add_report(client_id, for_profile(full, profile, store.clock()))
 
 
 READABLE_TABLES_QUERY = text(

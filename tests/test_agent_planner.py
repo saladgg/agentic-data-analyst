@@ -9,8 +9,9 @@ from datetime import date
 
 import pytest
 from ai_bi_analytics.agent.budget import RunBudget
-from ai_bi_analytics.agent.models import Plan, PlanStep, RunUsage
+from ai_bi_analytics.agent.models import Plan, PlanPeriod, PlanStep, RunUsage
 from ai_bi_analytics.agent.planner import (
+    EMPTY,
     PLAN_RULES,
     PlanInvalidError,
     Planner,
@@ -47,7 +48,7 @@ def ask(step_id, question="Revenue per month?", depends_on=(), **expects):
     )
 
 
-def validate(plan, *, usage=RunUsage(), available=frozenset(), estimate=1000):
+def validate(plan, *, usage=RunUsage(), available=EMPTY, estimate=1000):
     validate_plan(
         plan,
         registry=REGISTRY,
@@ -66,7 +67,7 @@ def validate(plan, *, usage=RunUsage(), available=frozenset(), estimate=1000):
 def _strict_problems(node, path="$"):
     """Where a JSON schema breaks the strict structured-output rules."""
     problems = []
-    if node.get("type") == "object":
+    if "object" in node.get("type", ()):
         props = node.get("properties", {})
         if node.get("additionalProperties") is not False:
             problems.append(f"{path}: additionalProperties must be false")
@@ -85,7 +86,11 @@ def test_the_plan_schema_follows_the_strict_rules():
     assert response_format.name == "analysis_plan"
     assert _strict_problems(response_format.schema) == []
     step = response_format.schema["properties"]["steps"]["items"]
-    assert step["properties"]["tool"]["enum"] == ["describe_scope", "ask_data"]
+    assert step["properties"]["tool"]["enum"] == [
+        "describe_scope",
+        "ask_data",
+        "compute",
+    ]
 
 
 def test_the_prompt_tags_everything_that_is_not_ours():
@@ -193,7 +198,7 @@ def test_parse_plan_rejects(text, problem):
 def test_a_valid_plan_passes():
     validate(Plan((ask("s1"), ask("s2", depends_on=["s1"]))))
     validate(Plan((), limitation="No data for that."))
-    validate(Plan((ask("s3", depends_on=["s1"]),)), available=frozenset({"s1"}))
+    validate(Plan((ask("s3", depends_on=["s1"]),)), available={"s1": ask("s1")})
 
 
 @pytest.mark.parametrize(
@@ -249,7 +254,7 @@ def test_validation_counts_what_the_run_already_used():
 
 def test_validation_refuses_an_earlier_steps_id():
     with pytest.raises(PlanInvalidError, match="s1 is an earlier step's"):
-        validate(Plan((ask("s1"),)), available=frozenset({"s1"}))
+        validate(Plan((ask("s1"),)), available={"s1": ask("s1")})
 
 
 def test_topological_order_keeps_plan_order_where_it_can():
@@ -339,3 +344,144 @@ def test_make_plan_counts_its_own_tokens_against_the_budget(settings):
         make_planner(budget).make_plan(
             LLMClient(provider, settings), REQUEST, usage=RunUsage()
         )
+
+
+# ---------------------------------------------------------------------------
+# compute steps and the plan's period (agent backlog CALC-1, VAL-2)
+# ---------------------------------------------------------------------------
+
+MONTHLY = {"period": "month", "segment": "country", "measure": "revenue"}
+CHANGE = {"op": "period_change", "from_period": "2025-07", "to_period": "2025-12"}
+
+
+def compute(step_id, source, **options):
+    return PlanStep(step_id, "compute", {"input": source, **options}, (source,))
+
+
+def test_the_schema_offers_the_closed_operation_set():
+    schema = plan_response_format(REGISTRY.names).schema
+    options = schema["properties"]["steps"]["items"]["properties"]["compute"]
+
+    assert options["type"] == ["object", "null"]
+    assert options["properties"]["op"]["enum"] == [
+        "total",
+        "share",
+        "period_change",
+        "series_change",
+        "rank",
+        "summary_stats",
+    ]
+    assert options["properties"]["order"]["enum"] == ["asc", "desc", None]
+    assert "sql" not in options["properties"]
+
+
+def test_parse_a_compute_step():
+    text = plan_json(
+        {"question": "Revenue?", "expects": MONTHLY},
+        {
+            "tool": "compute",
+            # rank's options don't apply to total: dropped, not refused.
+            "compute": {"op": "total", "input": "s1", "by": "value", "top": None},
+        },
+        {"tool": "compute"},
+        period={"from": "2025-07-01", "to": "2025-12-31"},
+    )
+
+    plan = parse_plan(text, REGISTRY)
+
+    assert plan.steps[1].input == {"op": "total", "input": "s1"}
+    assert plan.steps[1].depends_on == ("s1",)  # its input is a dependency
+    assert (plan.steps[2].input, plan.steps[2].depends_on) == ({}, ())
+    assert plan.period == PlanPeriod(date(2025, 7, 1), date(2025, 12, 31))
+    assert Plan.from_json(plan.to_json()) == plan
+
+
+@pytest.mark.parametrize(
+    "period, problem",
+    [
+        ({"from": "2025-07-01", "to": None}, "as YYYY-MM-DD, or both null"),
+        ({"from": "July", "to": "2025-12-31"}, "as YYYY-MM-DD, or both null"),
+        ({"from": "2025-12-31", "to": "2025-07-01"}, "must not be after"),
+    ],
+)
+def test_parse_plan_rejects_bad_periods(period, problem):
+    with pytest.raises(PlanInvalidError, match=problem):
+        parse_plan(plan_json({"question": "Revenue?"}, period=period), REGISTRY)
+
+
+def test_a_plan_that_computes_passes():
+    validate(
+        Plan(
+            (
+                ask("s1", **MONTHLY),
+                compute("s2", "s1", **CHANGE),
+                compute("s3", "s2", op="rank", by="pct_change", order="asc"),
+            )
+        )
+    )
+    # On the result of a step an earlier plan completed.
+    validate(
+        Plan((compute("s2", "s1", op="total"),)),
+        available={"s1": ask("s1", **MONTHLY)},
+    )
+
+
+@pytest.mark.parametrize(
+    "source, step, problem",
+    [
+        (ask("s1", measure="revenue"), {"op": "share"}, "to return a segment"),
+        (ask("s1"), CHANGE, "to return a period and a measure"),
+        (
+            ask("s1", **MONTHLY),
+            {"op": "rank", "by": "value", "order": "asc"},
+            "s1 has several periods per segment",
+        ),
+        (
+            ask("s1", segment="country", measure="revenue"),
+            {"op": "rank", "by": "pct_change", "order": "asc"},
+            "s1 has no changes to rank",
+        ),
+        (
+            PlanStep("s1", "describe_scope", {}),
+            {"op": "total"},
+            "s1 (describe_scope) has no numbers",
+        ),
+        (
+            compute("s1", "s0", op="total"),
+            {"op": "share"},
+            "share needs an ask_data step, and s1 is compute",
+        ),
+        (
+            compute("s1", "s0", op="total"),
+            {"op": "rank", "by": "pct_change", "order": "asc"},
+            "total metrics can't be ranked by pct_change",
+        ),
+        (ask("s1", **MONTHLY), {"op": "cube"}, "step s2: op: Input should be"),
+        (ask("s1", **MONTHLY), {"op": "rank", "by": "value"}, "needs by and order"),
+    ],
+)
+def test_type_mismatches_between_steps_are_rejected(source, step, problem):
+    with pytest.raises(PlanInvalidError) as caught:
+        validate(
+            Plan((compute("s2", "s1", **step),)),
+            available={"s0": ask("s0", **MONTHLY), "s1": source},
+        )
+
+    assert problem in str(caught.value)
+
+
+def test_computing_on_an_unknown_step_is_rejected():
+    with pytest.raises(PlanInvalidError, match="depends on unknown step 's9'"):
+        validate(Plan((compute("s1", "s9", op="total"),)))
+
+
+def test_renumber_follows_compute_inputs():
+    plan = Plan(
+        (ask("a"), compute("b", "a", op="total"), compute("c", "s1", op="total")),
+        period=PlanPeriod(date(2025, 1, 1), date(2025, 12, 31)),
+    )
+
+    renumbered = renumber(plan, ["s1", "s2"])
+
+    assert [s.input.get("input") for s in renumbered.steps] == [None, "s3", "s1"]
+    assert renumbered.period == plan.period

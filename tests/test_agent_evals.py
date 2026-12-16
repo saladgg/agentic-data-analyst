@@ -270,6 +270,162 @@ def test_evidence_mismatches_are_reported(db_url, tmp_path):
     assert reasons["rows"].startswith("evidence 1 rows differ")
 
 
+COMPUTED = f"""
+[[cases]]
+id = "top_country"
+objective = "Which country has the most customers?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+[[cases.plans.steps]]
+id = "s1"
+tool = "ask_data"
+question = "Customers per country"
+expects = {{ segment = "country", measure = "customers" }}
+[[cases.plans.steps]]
+id = "s2"
+tool = "compute"
+compute = {{ op = "rank", input = "s1", by = "value", order = "desc", top = 1 }}
+
+[cases.sql]
+"Customers per country" = ["{PER_COUNTRY}"]
+
+[[cases.evidence]]
+roles = ["measure", "segment"]
+sql = "{PER_COUNTRY}"
+
+[[cases.findings]]
+topic = "highest"
+metric = "value"
+sql = "{PER_COUNTRY} ORDER BY customers DESC LIMIT 1"
+segment = "country"
+value = "customers"
+"""
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        ("", "", "ok"),
+        ('topic = "highest"', 'topic = "lowest"', "no finding: lowest value for Kenya"),
+        (
+            'value = "customers"',
+            'value = "wrong"',
+            "highest value for Kenya is 4, expected 5.0",
+        ),
+        (
+            'value = "customers"',
+            'value = "customers"\ncaveat = "tie"',
+            "highest value for Kenya lacks the caveat tie",
+        ),
+    ],
+)
+def test_findings_are_scored_on_identity_and_value(db_url, tmp_path, old, new, reason):
+    path = tmp_path / "cases.toml"
+    text = COMPUTED.replace(old, new) if old else COMPUTED
+    if "wrong" in new:
+        text = text.replace(
+            f"{PER_COUNTRY} ORDER BY",
+            "SELECT country, COUNT(id) + 1 AS wrong, COUNT(id) AS customers "
+            "FROM customers GROUP BY country ORDER BY",
+        )
+    path.write_text(text)
+
+    (result,) = agent_run.run(db_url, cases_path=path)
+
+    assert result.reason == reason
+    assert result.passed is (reason == "ok") and result.findings == 1
+
+
+def test_the_milestone_case_scores_the_planted_decline():
+    cases = {c.id: c for c in agent_run.load_agent_cases()}
+
+    (finding,) = cases["milestone_largest_decline"].findings
+
+    assert (finding.topic, finding.metric) == ("largest_decrease", "pct_change")
+    assert (finding.segment, finding.value) == ("country", "pct_change")
+    assert {c.id for c in cases.values() if c.findings} == {
+        "milestone_largest_decline",
+        "fastest_growing_category",
+        "revenue_share_by_segment",
+        "total_with_a_missing_month",
+        "follow_up_for_a_missing_period",
+        # The same runs with a narrator that misbehaves.
+        *(id_ for id_ in cases if id_.startswith("narrator_")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Reports (EVAL-3)
+# ---------------------------------------------------------------------------
+
+NARRATIVE = """
+[[cases.narratives]]
+summary = ["The most customers: {{m:s2m1}} ({{e:E1}})."]
+interpretation = ["It leads."]
+recommendations = []
+next_questions = []
+caveats = []
+"""
+
+
+def reported(db_url, tmp_path, report, narratives=NARRATIVE, update=False):
+    path = tmp_path / "cases.toml"
+    path.write_text(COMPUTED + narratives + "\n[cases.report]\n" + report)
+    (result,) = agent_run.run(db_url, cases_path=path, update_golden=update)
+    return result
+
+
+def test_reports_are_scored(db_url, tmp_path):
+    good = reported(db_url, tmp_path, 'narrative = "model"\n')
+    invented = reported(
+        db_url,
+        tmp_path,
+        'narrative = "template"\nrejected = ["number"]\n',
+        narratives=NARRATIVE.replace("It leads.", "It has 12."),
+    )
+
+    assert good.reason == "ok" and good.report_coverage == 1.0
+    assert good.report_tokens == 0 and good.narrative == "model"  # replayed
+    # One recorded answer, then nothing usable.
+    assert invented.reason.startswith("narrative (source, rejected, warnings)")
+
+
+def test_a_golden_report_is_compared_and_updated(db_url, tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_run, "GOLDEN_REPORTS", tmp_path)
+    golden = tmp_path / "top.md"
+    golden.write_text("old")
+    want = 'narrative = "model"\ngolden = "top.md"\n'
+
+    assert reported(db_url, tmp_path, want).reason == "report differs from top.md"
+    assert golden.read_text() == "old"
+    assert reported(db_url, tmp_path, want, update=True).passed
+    assert "<id-1>" in golden.read_text() and "<time>" in golden.read_text()
+    # Another run has other ids and times, and still matches.
+    assert reported(db_url, tmp_path, want).passed
+
+
+def test_a_missing_or_unsourced_report_fails(db_url, tmp_path, monkeypatch):
+    assert agent_run.score_report(None, None) == "a completed run has no report"
+
+    monkeypatch.setattr(agent_run, "_coverage", lambda report: 0.5)
+    result = reported(db_url, tmp_path, 'narrative = "model"\n')
+
+    assert result.reason == "only 50% of the report's numbers come from metrics"
+
+
+def test_a_case_can_extend_an_earlier_one(tmp_path):
+    path = tmp_path / "cases.toml"
+    path.write_text(
+        COMPUTED + '\n[[cases]]\nid = "again"\nextends = "top_country"\nreplans = 1\n'
+    )
+
+    first, second = agent_run.load_agent_cases(path)
+
+    assert (second.id, second.replans) == ("again", 1)
+    assert (second.objective, second.plans) == (first.objective, first.plans)
+
+
 def test_a_failed_run_reports_its_error(db_url, tmp_path):
     path = tmp_path / "cases.toml"
     path.write_text(
