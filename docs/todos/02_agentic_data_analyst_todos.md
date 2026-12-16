@@ -7,11 +7,11 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-14):** Phases 0 to 2 done (Phase 2 on
-> `feat/agent-planned-investigations`) **except one item**: BASE-1's
-> live-model numbers. The configured OpenAI account is out of quota
-> (design doc §9), so the live agent evaluation hasn't run either. Phase 3
-> is next, starting with CALC-1. Supersedes the root-level
+> **Status (2026-12-16):** Phases 0 to 3 done (Phase 3 on
+> `feat/agent-exact-metrics`) **except one item**: BASE-1's live-model
+> numbers. The configured OpenAI account is out of quota (design doc §9),
+> so the live agent evaluation hasn't run either. Phase 4 is next,
+> starting with RPT-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -368,46 +368,65 @@ provenance. Re-planning is bounded. The replay agent cases pass in CI.
 
 ## Phase 3 — Deterministic analysis and validation 🟡 (M–L) → `feat(agent): exact metrics and validated findings`
 
-- [ ] **CALC-1 — The `compute` tool and its closed operation set.** (M)
-  - [ ] Operations: `total`, `share` (segment over total, with an explicit
-    denominator), `period_change` (absolute and %, from and to periods),
-    `series_change` (month-over-month series), `rank` (by a field, top or
-    bottom n), and `summary_stats` (count, min, max, mean, median).
-    Nothing else.
-  - [ ] Decimal arithmetic with explicit rounding rules. A zero or missing
-    denominator produces a typed `undefined`, never `inf` or `NaN`.
-  - [ ] Each op produces `Metric`s with `unit`, `period`,
-    `comparison_period`, `denominator` and `evidence_ids`.
-  - [ ] Property-based or table-driven tests per op, including empty
-    inputs, a single period, ties and negative values.
-- [ ] **CALC-2 — Refuse to compute on bad inputs.** (S) (G-3)
-  - [ ] Aggregate ops over `truncated` evidence give `truncated_input`,
-    which triggers a re-plan with "aggregate in SQL".
-  - [ ] Missing periods inside the requested range are filled as
-    explicit gaps, and the metric records them as caveats. Gaps are not
-    silently interpolated.
-- [ ] **VAL-1 — Finding assembly.** (S)
-  - [ ] Code builds `Finding`s from metrics (largest decline → `anomaly`,
-    and so on). Every finding has at least one metric and at least one
-    evidence id. A finding with neither can't be constructed (enforced by
-    the model validator).
-- [ ] **VAL-2 — Validation pass.** (M)
-  - [ ] Recompute each headline metric from its evidence through a second
-    code path (the reference implementation in tests) and compare.
-  - [ ] Check coverage: every requested period × segment is present, or a
-    caveat exists. The comparison periods match the objective's resolved
-    dates. Each denominator is non-zero and named.
-  - [ ] Evidence freshness: `executed_at` from a cache hit is older than
-    `AGENT_MAX_EVIDENCE_AGE` → a caveat.
-  - [ ] Contradictions: two findings about the same metric with opposite
-    direction → a `validation_conflict` caveat.
-  - [ ] Outcomes go to `run_events`. Critical failures block reporting
-    (I-9). An insufficient-evidence result may trigger one targeted
-    follow-up `ask_data` if the budget allows.
-- [ ] **EVAL-2 — Analytical correctness cases.** (S)
-  - [ ] The milestone question and two more (category growth, share of
-    revenue by segment) against the BASE-3 known answers. Score on the
-    finding's metric value and identity, not on wording.
+- [x] **CALC-1 — The `compute` tool and its closed operation set.** (M)
+  - [x] Operations (`agent/tools/compute.py`): `total`, `share` (with an
+    explicit denominator), `period_change`, `series_change`, `rank` (top
+    or bottom n; ties share a rank and are kept) and `summary_stats`
+    (count, min, max, mean, median). Nothing else. `agent/periods.py`
+    maps months, dates, timestamps, quarters, weeks and years onto
+    consecutive integers.
+  - [x] Decimal arithmetic. Sums, differences and medians are exact;
+    percentages round half-even to 4 decimals, means to 6. Typed
+    `undefined`: `zero_denominator`, `negative_denominator` (a percentage
+    of a negative number reads backwards), `missing_value`, `no_values`.
+  - [x] Metrics have `unit`, `period`, `comparison_period`,
+    `denominator`, `evidence_ids` and caveats, stored in `agent.metrics`
+    (migration `0003_metrics_findings`, insert-only). `unit` is
+    `measure`, `percent` or `count`: the currency isn't known, so it
+    isn't claimed.
+  - [x] The plan's type check between steps (deferred from PLAN-3):
+    `compute` inputs must point at a step that returns what the operation
+    needs.
+  - [x] Table-driven tests per op (empty, single period, ties, negative
+    values), and 40 random datasets compared with the independent
+    implementation in `validation.py`.
+  - *Limit:* code can't tell whether a measure may be added up. The tool's
+    description tells the planner not to total averages or rates.
+- [x] **CALC-2 — Refuse to compute on bad inputs.** (S) (G-3)
+  - [x] Every op over `truncated` evidence gives `truncated_input`, which
+    triggers a re-plan with "aggregate in SQL". So do results the op
+    can't read (`invalid_input`, a new code).
+  - [x] Missing periods in the range are `missing_periods` caveats, never
+    interpolated. Also `partial_period`: a compared period still running
+    at `as_of`.
+- [x] **VAL-1 — Finding assembly.** (S)
+  - [x] `agent/findings.py`, stored in `agent.findings`. The largest
+    decline is an `anomaly`; metrics without a value are a `limitation`.
+    `Finding` refuses to be constructed without a metric and evidence.
+  - [x] `GET /runs/{id}/metrics` and `GET /runs/{id}/findings` (not in the
+    original list; without them the results couldn't be read before
+    Phase 4).
+- [x] **VAL-2 — Validation pass.** (M)
+  - [x] `agent/validation.py`, in a new `analysing` state every run passes
+    through. Recomputes **every** metric of every finding, and its rank,
+    with `Fraction`s through separate code.
+  - [x] Coverage and comparison periods, against a new `period` in the
+    plan (the dates the planner resolved the objective to). Denominators
+    are named and non-zero.
+  - [x] Freshness: `AGENT_MAX_EVIDENCE_AGE_SECONDS` (default 3600).
+  - [x] Contradictions: a `validation_conflict` caveat on both findings.
+  - [x] Outcomes are a `validation` event, written with the findings in
+    the transaction that ends the run. Critical failures (evidence,
+    recompute, denominator) fail it with `validation_failed`.
+  - [x] The one targeted follow-up: a compared period without any data
+    fails the step with `insufficient_evidence` once per run, which
+    re-plans within the usual budgets. If the data stays missing, the
+    run completes with a `limitation` finding.
+- [x] **EVAL-2 — Analytical correctness cases.** (S)
+  - [x] The milestone question, category growth and share of revenue by
+    segment, plus a total over the planted April gap and a follow-up for
+    a missing month. Scored on topic, metric, segment and value.
+    Recorded answers only: not yet run live (the OpenAI quota, BASE-1).
 
 **Exit:** for the milestone objective the run produces the correct
 largest-decline finding, with exact values and evidence ids. Validation
@@ -653,8 +672,6 @@ README.
 
 ## Next step
 
-Phase 3, starting with **CALC-1** (the `compute` tool and its closed
-operation set), because validated findings and the report are built on
-its exact numbers. The "type
-mismatch between steps" check deferred from PLAN-3 arrives with the
-`compute` tool.
+Phase 4, starting with **RPT-1** (the report model), then RPT-2 (tables
+and charts), which need only the findings, metrics and evidence that exist
+now. The narrator (RPT-3) is the first new LLM task since the planner.

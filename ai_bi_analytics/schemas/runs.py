@@ -1,6 +1,6 @@
 """
 Request and response schemas for analysis runs (agent backlog RUN-7,
-RUN-9).
+RUN-9, VAL-1).
 """
 
 from datetime import date, datetime
@@ -9,7 +9,12 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from ai_bi_analytics.agent.models import (
+    Caveat,
     Evidence,
+    Finding,
+    FindingKind,
+    Metric,
+    PlanPeriod,
     PlanStep,
     PlanVersion,
     Run,
@@ -50,7 +55,8 @@ class AnalysisRequest(BaseModel):
 class RunErrorOut(BaseModel):
     code: str = Field(
         description=(
-            "budget_exhausted, deadline_exceeded, tool_failed, worker_lost or internal."
+            "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, "
+            "validation_failed, worker_lost or internal."
         )
     )
     message: str
@@ -157,7 +163,8 @@ class StepOut(BaseModel):
         description=(
             "The tool's output. ask_data: the evidence id, the SQL that ran, "
             "row count, columns and their roles; the rows are at "
-            "GET /runs/{id}/evidence/{evidence_id}."
+            "GET /runs/{id}/evidence/{evidence_id}. compute: the ids of the "
+            "metrics it made, at GET /runs/{id}/metrics."
         )
     )
     error: RunErrorOut | None
@@ -191,7 +198,9 @@ class EventOut(BaseModel):
     id: int
     at: datetime
     type: str = Field(
-        description="status, plan, step_started, step_finished or cancel_requested."
+        description=(
+            "status, plan, step_started, step_finished, validation or cancel_requested."
+        )
     )
     payload: dict[str, Any]
 
@@ -205,6 +214,15 @@ class EventListResponse(BaseModel):
     next_after: int = Field(description="Pass as ?after= to get only newer events.")
 
 
+class PeriodOut(BaseModel):
+    start: date
+    end: date
+
+    @classmethod
+    def from_period(cls, period: PlanPeriod) -> "PeriodOut":
+        return cls(start=period.start, end=period.end)
+
+
 class PlanOut(BaseModel):
     version: int
     created_at: datetime
@@ -212,6 +230,9 @@ class PlanOut(BaseModel):
         description="Why this plan replaced the previous one (re-plans only)."
     )
     objective_restated: str
+    period: PeriodOut | None = Field(
+        description="The dates the objective covers, resolved against as_of."
+    )
     assumptions: list[str]
     limitation: str | None
     steps: list[PlanStepOut]
@@ -224,6 +245,7 @@ class PlanOut(BaseModel):
             created_at=version.created_at,
             reason=version.reason,
             objective_restated=plan.objective_restated,
+            period=PeriodOut.from_period(plan.period) if plan.period else None,
             assumptions=list(plan.assumptions),
             limitation=plan.limitation,
             steps=[PlanStepOut.from_step(s) for s in plan.steps],
@@ -303,3 +325,108 @@ class EvidenceDetail(EvidenceOut):
     @classmethod
     def from_evidence(cls, evidence: Evidence) -> "EvidenceDetail":
         return cls(**cls.fields_from(evidence), rows=list(evidence.rows))
+
+
+class CaveatOut(BaseModel):
+    code: str = Field(description="Stable, e.g. missing_periods or stale_evidence.")
+    message: str
+
+    @classmethod
+    def all_from(cls, caveats: tuple[Caveat, ...]) -> list["CaveatOut"]:
+        return [cls(code=c.code, message=c.message) for c in caveats]
+
+
+class DenominatorOut(BaseModel):
+    label: str
+    value: str
+
+
+class MetricOut(BaseModel):
+    """One exact number, or the reason it is undefined."""
+
+    id: str
+    step_id: str
+    op: str
+    name: str = Field(
+        description=(
+            "total, share, value, abs_change, pct_change, count, min, max, "
+            "mean or median."
+        )
+    )
+    value: str | None = Field(description="A decimal string; null if undefined.")
+    undefined: str | None = Field(
+        description=(
+            "zero_denominator, negative_denominator, missing_value or no_values."
+        )
+    )
+    unit: str = Field(description="measure (the measure's own), percent or count.")
+    measure: str
+    segment: str | None = Field(description="Null: over all segments.")
+    period: str | None = Field(description='e.g. "2025-12" or "2025-07/2025-12".')
+    comparison_period: str | None
+    denominator: DenominatorOut | None
+    evidence_ids: list[str]
+    source_metric_id: str | None = Field(description="rank: the metric it picked.")
+    params: dict[str, Any]
+    caveats: list[CaveatOut]
+
+    @classmethod
+    def from_metric(cls, metric: Metric) -> "MetricOut":
+        return cls(
+            id=metric.id,
+            step_id=metric.step_id,
+            op=metric.op,
+            name=metric.name,
+            value=None if metric.value is None else format(metric.value, "f"),
+            undefined=metric.undefined,
+            unit=metric.unit,
+            measure=metric.measure,
+            segment=metric.segment,
+            period=metric.period,
+            comparison_period=metric.comparison_period,
+            denominator=DenominatorOut(**metric.denominator.to_json())
+            if metric.denominator
+            else None,
+            evidence_ids=list(metric.evidence_ids),
+            source_metric_id=metric.source_metric_id,
+            params=metric.params,
+            caveats=CaveatOut.all_from(metric.caveats),
+        )
+
+
+class MetricListResponse(BaseModel):
+    metrics: list[MetricOut]
+
+
+class FindingOut(BaseModel):
+    """What the metrics show. Assembled and checked by code, not a model."""
+
+    id: str
+    kind: FindingKind
+    topic: str = Field(description="e.g. largest_decrease, largest_share or total.")
+    measure: str
+    segment: str | None
+    validated: bool = Field(
+        description="False: a check found a wrong number, and the run failed."
+    )
+    caveats: list[CaveatOut]
+    evidence_ids: list[str]
+    metrics: list[MetricOut] = Field(description="The headline number first.")
+
+    @classmethod
+    def from_finding(cls, finding: Finding, metrics: dict[str, Metric]) -> "FindingOut":
+        return cls(
+            id=finding.id,
+            kind=finding.kind,
+            topic=finding.topic,
+            measure=finding.measure,
+            segment=finding.segment,
+            validated=finding.validated,
+            caveats=CaveatOut.all_from(finding.caveats),
+            evidence_ids=list(finding.evidence_ids),
+            metrics=[MetricOut.from_metric(metrics[i]) for i in finding.metric_ids],
+        )
+
+
+class FindingListResponse(BaseModel):
+    findings: list[FindingOut]

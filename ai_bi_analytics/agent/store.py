@@ -1,9 +1,9 @@
 """
 Run state (agent backlog RUN-2, RUN-3; decisions D-3, D-4, D-9).
 
-Runs, their plans, steps, evidence and event history live in the
-``agent`` schema,
-reached through a role that can't read business data or the audit log
+Runs, their plans, steps, evidence, metrics, findings and event history
+live in the ``agent`` schema, reached through a role that can't read
+business data or the audit log
 (``example/agent_role.sql``). The tables are created by the Alembic
 migrations in ``agent/migrations`` (``python -m ai_bi_analytics.agent.migrate``);
 ``agent_tables`` must match them, and a test checks that it does.
@@ -25,9 +25,10 @@ what makes a claim exclusive on both.
 """
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -65,7 +66,12 @@ from ai_bi_analytics.agent.models import (
     ACTIVE,
     ASK_DATA,
     TERMINAL,
+    Caveat,
+    Denominator,
     Evidence,
+    Finding,
+    FindingKind,
+    Metric,
     Plan,
     PlanStep,
     PlanVersion,
@@ -75,6 +81,8 @@ from ai_bi_analytics.agent.models import (
     RunUsage,
     Step,
     StepStatus,
+    Undefined,
+    Unit,
     check_transition,
 )
 from ai_bi_analytics.agent.models import Column as EvidenceColumn
@@ -87,6 +95,10 @@ from ai_bi_analytics.core.errors import (
 )
 
 Json = JSON().with_variant(JSONB(), "postgresql")
+# None is stored as SQL NULL rather than a JSON null.
+JsonOrNull = JSON(none_as_null=True).with_variant(
+    JSONB(none_as_null=True), "postgresql"
+)
 EventId = BigInteger().with_variant(Integer, "sqlite")
 
 
@@ -98,6 +110,8 @@ class AgentTables:
     events: Table
     plans: Table
     evidence: Table
+    metrics: Table
+    findings: Table
 
 
 def agent_tables(schema: str | None) -> AgentTables:
@@ -219,7 +233,61 @@ def agent_tables(schema: str | None) -> AgentTables:
         ),
         Index("evidence_run_id_idx", "run_id", "created_at"),
     )
-    return AgentTables(metadata, runs, steps, events, plans, evidence)
+    # Exact numbers computed from evidence (CALC-1), immutable like it.
+    # Values are decimal strings: exact on every database.
+    metrics = Table(
+        "metrics",
+        metadata,
+        Column("run_id", String(36), nullable=False),
+        Column("id", String(24), nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("step_id", String(16), nullable=False),
+        Column("position", Integer, nullable=False),
+        Column("op", String(20), nullable=False),
+        Column("name", String(20), nullable=False),
+        Column("value", Text),
+        Column("undefined", String(24)),
+        Column("unit", String(16), nullable=False),
+        Column("measure", Text, nullable=False),
+        Column("segment", Text),
+        Column("period", String(40)),
+        Column("comparison_period", String(40)),
+        Column("denominator", JsonOrNull),
+        Column("evidence_ids", Json, nullable=False),
+        Column("source_metric_id", String(24)),
+        Column("params", Json, nullable=False),
+        Column("caveats", Json, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        PrimaryKeyConstraint("run_id", "id", name="metrics_pkey"),
+        ForeignKeyConstraint(
+            ["run_id"], [f"{prefix}runs.id"], name="metrics_run_id_fkey"
+        ),
+    )
+    # What the metrics show (VAL-1), written once, with the validation's verdict.
+    findings = Table(
+        "findings",
+        metadata,
+        Column("run_id", String(36), nullable=False),
+        Column("id", String(16), nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("position", Integer, nullable=False),
+        Column("kind", String(16), nullable=False),
+        Column("topic", String(32), nullable=False),
+        Column("measure", Text, nullable=False),
+        Column("segment", Text),
+        Column("metric_ids", Json, nullable=False),
+        Column("evidence_ids", Json, nullable=False),
+        Column("validated", Boolean, nullable=False),
+        Column("caveats", Json, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        PrimaryKeyConstraint("run_id", "id", name="findings_pkey"),
+        ForeignKeyConstraint(
+            ["run_id"], [f"{prefix}runs.id"], name="findings_run_id_fkey"
+        ),
+    )
+    return AgentTables(
+        metadata, runs, steps, events, plans, evidence, metrics, findings
+    )
 
 
 def _utcnow() -> datetime:
@@ -245,6 +313,14 @@ class NewRun:
     idempotency_key: str | None = None
     request_hash: str | None = None
     trace_context: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class Analysis:
+    """What the analysing stage found; ``checks`` is the validation's record."""
+
+    findings: tuple[Finding, ...]
+    checks: list[dict[str, Any]]
 
 
 class RunStore:
@@ -447,6 +523,32 @@ class RunStore:
             raise EvidenceNotFoundError()
         return _evidence(row)
 
+    def list_metrics(self, client_id: str, run_id: str) -> list[Metric]:
+        """Every metric the run computed, in the order it made them."""
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            return self._metrics(conn, run_id, client_id)
+
+    def list_findings(self, client_id: str, run_id: str) -> list[Finding]:
+        table = self.tables.findings
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            rows = conn.execute(
+                select(table)
+                .where(table.c.run_id == run_id, table.c.client_id == client_id)
+                .order_by(table.c.position)
+            ).mappings()
+            return [_finding(row) for row in rows]
+
+    def _metrics(self, conn: Connection, run_id: str, client_id: str) -> list[Metric]:
+        table = self.tables.metrics
+        rows = conn.execute(
+            select(table)
+            .where(table.c.run_id == run_id, table.c.client_id == client_id)
+            .order_by(table.c.created_at, table.c.step_id, table.c.position)
+        ).mappings()
+        return [_metric(row) for row in rows]
+
     def request_cancel(self, client_id: str, run_id: str) -> Run:
         """
         A queued run that no worker holds is cancelled at once. Otherwise the
@@ -575,9 +677,12 @@ class RunStore:
         *,
         error_code: str | None = None,
         error_message: str | None = None,
+        analysis: Analysis | None = None,
     ) -> Run:
         """
         Moves the run to ``target`` and records the event, atomically.
+        ``analysis`` (the run's findings and how validation went) is stored
+        in the same transaction, so a run never ends without it.
 
         Raises:
             IllegalTransitionError: the table doesn't allow it (a bug).
@@ -612,8 +717,36 @@ class RunStore:
             ).rowcount
             if not changed:
                 raise StaleRunError(f"run {run.id} changed under {owner}")
+            if analysis is not None:
+                self._store_analysis(conn, run, analysis, now)
             self._event(conn, run.id, run.client_id, "status", payload, now)
             return self._load(conn, run.id, run.client_id)
+
+    def _store_analysis(
+        self, conn: Connection, run: Run, analysis: Analysis, now: datetime
+    ) -> None:
+        rows = [
+            {
+                "run_id": run.id,
+                "id": f.id,
+                "client_id": run.client_id,
+                "position": position,
+                "kind": f.kind.value,
+                "topic": f.topic,
+                "measure": f.measure,
+                "segment": f.segment,
+                "metric_ids": list(f.metric_ids),
+                "evidence_ids": list(f.evidence_ids),
+                "validated": f.validated,
+                "caveats": [c.to_json() for c in f.caveats],
+                "created_at": f.created_at,
+            }
+            for position, f in enumerate(analysis.findings)
+        ]
+        if rows:
+            conn.execute(insert(self.tables.findings), rows)
+        payload = {"findings": len(rows), "checks": analysis.checks}
+        self._event(conn, run.id, run.client_id, "validation", payload, now)
 
     def save_plan(
         self,
@@ -736,15 +869,74 @@ class RunStore:
             ).mappings()
             return [_evidence(row) for row in rows]
 
+    def add_metrics(self, run: Run, owner: str, metrics: Sequence[Metric]) -> None:
+        """
+        Stores one step's metrics. A step that runs again after a crash
+        computes the same numbers from the same evidence, so what an
+        earlier attempt stored is kept.
+        """
+        table = self.tables.metrics
+        with self.engine.begin() as conn:
+            self._update_held(conn, run, owner, updated_at=self.clock())
+            stored = conn.execute(
+                select(func.count())
+                .select_from(table)
+                .where(table.c.run_id == run.id, table.c.step_id == metrics[0].step_id)
+            ).scalar_one()
+            if stored:
+                return
+            conn.execute(
+                insert(table),
+                [
+                    {
+                        "run_id": run.id,
+                        "id": m.id,
+                        "client_id": run.client_id,
+                        "step_id": m.step_id,
+                        "position": position,
+                        "op": m.op,
+                        "name": m.name,
+                        "value": None if m.value is None else format(m.value, "f"),
+                        "undefined": m.undefined.value if m.undefined else None,
+                        "unit": m.unit.value,
+                        "measure": m.measure,
+                        "segment": m.segment,
+                        "period": m.period,
+                        "comparison_period": m.comparison_period,
+                        "denominator": m.denominator.to_json()
+                        if m.denominator
+                        else None,
+                        "evidence_ids": list(m.evidence_ids),
+                        "source_metric_id": m.source_metric_id,
+                        "params": m.params,
+                        "caveats": [c.to_json() for c in m.caveats],
+                        "created_at": m.created_at,
+                    }
+                    for position, m in enumerate(metrics)
+                ],
+            )
+
+    def run_metrics(self, run: Run) -> list[Metric]:
+        """The run's metrics (runner side)."""
+        with self.engine.connect() as conn:
+            return self._metrics(conn, run.id, run.client_id)
+
     def failed_steps(self, run: Run) -> list[Step]:
         """The run's failed steps, oldest first (runner side: for re-planning)."""
+        return self._steps_with(run, StepStatus.FAILED)
+
+    def completed_steps(self, run: Run) -> list[Step]:
+        """The run's completed steps, oldest first (runner side)."""
+        return self._steps_with(run, StepStatus.COMPLETED)
+
+    def _steps_with(self, run: Run, status: StepStatus) -> list[Step]:
         steps = self.tables.steps
         with self.engine.connect() as conn:
             rows = conn.execute(
                 select(steps)
                 .where(
                     steps.c.run_id == run.id,
-                    steps.c.status == StepStatus.FAILED.value,
+                    steps.c.status == status.value,
                 )
                 .order_by(steps.c.started_at)
             ).mappings()
@@ -951,6 +1143,54 @@ def _event(row: RowMapping) -> RunEvent:
         at=aware(row["at"]),  # type: ignore[arg-type]
         type=row["type"],
         payload=dict(row["payload"]),
+    )
+
+
+def _caveats(items: list[dict[str, str]]) -> tuple[Caveat, ...]:
+    return tuple(Caveat(c["code"], c["message"]) for c in items)
+
+
+def _metric(row: RowMapping) -> Metric:
+    denominator = row["denominator"]
+    return Metric(
+        id=row["id"],
+        run_id=row["run_id"],
+        client_id=row["client_id"],
+        step_id=row["step_id"],
+        op=row["op"],
+        name=row["name"],
+        measure=row["measure"],
+        unit=Unit(row["unit"]),
+        evidence_ids=tuple(row["evidence_ids"]),
+        created_at=aware(row["created_at"]),  # type: ignore[arg-type]
+        value=None if row["value"] is None else Decimal(row["value"]),
+        undefined=Undefined(row["undefined"]) if row["undefined"] else None,
+        segment=row["segment"],
+        period=row["period"],
+        comparison_period=row["comparison_period"],
+        denominator=Denominator(denominator["label"], Decimal(denominator["value"]))
+        if denominator
+        else None,
+        source_metric_id=row["source_metric_id"],
+        params=dict(row["params"]),
+        caveats=_caveats(row["caveats"]),
+    )
+
+
+def _finding(row: RowMapping) -> Finding:
+    return Finding(
+        id=row["id"],
+        run_id=row["run_id"],
+        client_id=row["client_id"],
+        kind=FindingKind(row["kind"]),
+        topic=row["topic"],
+        measure=row["measure"],
+        metric_ids=tuple(row["metric_ids"]),
+        evidence_ids=tuple(row["evidence_ids"]),
+        created_at=aware(row["created_at"]),  # type: ignore[arg-type]
+        segment=row["segment"],
+        validated=bool(row["validated"]),
+        caveats=_caveats(row["caveats"]),
     )
 
 

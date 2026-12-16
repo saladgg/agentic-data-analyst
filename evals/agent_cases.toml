@@ -1,6 +1,8 @@
 # Agent cases for the evaluation harness (agent backlog EVAL-1):
 # `python -m evals.agent_run`, `make eval-agent-replay`.
 #
+# The findings cases (EVAL-2) are at the end.
+#
 # Each case is an objective and an `as_of`, run as a real analysis run.
 # What it checks:
 #   status      the run's final status (default "completed")
@@ -10,6 +12,11 @@
 #               roles its columns must play, and a reference query
 #               (`sql`, or a `fact` from facts.toml) whose rows it must
 #               match (same scoring as golden.toml).
+#   findings    findings the run must have, each validated: its `topic`, its
+#               headline `metric`, and a known answer (`fact` or `sql`, one
+#               row) whose `value` column (and `segment` column) it must
+#               equal. `caveat` names a caveat code it must carry. Wording
+#               is never scored.
 #
 # Replay recordings (ignored with --provider live):
 #   plans  the planner's answers, one per planner call, in order. TOML has
@@ -233,3 +240,250 @@ limitation = true
 objective_restated = "Return on ad spend per marketing campaign in 2025."
 limitation = "The data has orders, customers and products, but no marketing campaigns or ad spend."
 steps = []
+
+# ============================================================================
+# Findings (EVAL-2): computed metrics against the known answers in facts.toml
+# ============================================================================
+
+# --- The milestone question: the largest decline -----------------------------
+[[cases]]
+id = "milestone_largest_decline"
+objective = "Compare monthly revenue by country for the six months to the end of December 2025 and identify the largest decline."
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Monthly completed revenue by country, July to December 2025, and the country it fell most in."
+period = { from = "2025-07-01", to = "2025-12-31" }
+assumptions = ["Decline is the percentage change from July to December 2025."]
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "period_change", input = "s1", from_period = "2025-07", to_period = "2025-12" }, depends_on = ["s1"] },
+  { id = "s3", tool = "compute", compute = { op = "rank", input = "s2", by = "pct_change", order = "asc", top = 1 }, depends_on = ["s2"] },
+]
+
+[cases.sql]
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.findings]]
+topic = "largest_decrease"
+metric = "pct_change"
+fact = "largest_decline_country_h2"
+segment = "country"
+value = "pct_change"
+
+# --- The fastest-growing category --------------------------------------------
+[[cases]]
+id = "fastest_growing_category"
+objective = "Which product category grew fastest over the second half of 2025?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "The category whose completed revenue grew most from July to December 2025."
+period = { from = "2025-07-01", to = "2025-12-31" }
+assumptions = ["Growth is the percentage change in completed revenue from July to December 2025."]
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per category per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "category", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "period_change", input = "s1", from_period = "2025-07", to_period = "2025-12" }, depends_on = ["s1"] },
+  { id = "s3", tool = "compute", compute = { op = "rank", input = "s2", by = "pct_change", order = "desc", top = 1 }, depends_on = ["s2"] },
+]
+
+[cases.sql]
+"Completed revenue per category per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM products p JOIN order_items oi ON oi.product_id = p.id
+JOIN orders o ON o.id = oi.order_id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM products p JOIN order_items oi ON oi.product_id = p.id
+JOIN orders o ON o.id = oi.order_id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY p.category, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.findings]]
+topic = "largest_increase"
+metric = "pct_change"
+fact = "top_growth_category_h2"
+segment = "category"
+value = "pct_change"
+
+# --- Shares: no ranking step, code picks the largest --------------------------
+[[cases]]
+id = "revenue_share_by_segment"
+objective = "How is 2025 revenue split between customer segments?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Each customer segment's share of completed revenue in 2025."
+period = { from = "2025-01-01", to = "2025-12-31" }
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per customer segment in 2025", expects = { segment = "segment", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "share", input = "s1" }, depends_on = ["s1"] },
+]
+
+[cases.sql]
+"Completed revenue per customer segment in 2025" = ["""
+SELECT c.segment, SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+GROUP BY c.segment
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "segment"]
+sql = """
+SELECT c.segment, SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+GROUP BY c.segment
+"""
+
+[[cases.findings]]
+topic = "largest_share"
+metric = "share"
+fact = "top_revenue_segment_2025"
+segment = "segment"
+value = "share"
+
+# --- A gap in the data is reported, not interpolated ---------------------------
+[[cases]]
+id = "total_with_a_missing_month"
+objective = "What was Tanzania's revenue in 2025?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+objective_restated = "Tanzania's completed revenue in 2025."
+period = { from = "2025-01-01", to = "2025-12-31" }
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue in Tanzania per month in 2025", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "total", input = "s1", from_period = "2025-01", to_period = "2025-12" }, depends_on = ["s1"] },
+]
+
+[cases.sql]
+"Completed revenue in Tanzania per month in 2025" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+  AND c.country = 'Tanzania'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'
+  AND c.country = 'Tanzania'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.findings]]
+topic = "total"
+metric = "total"
+fact = "tanzania_revenue_2025"
+value = "revenue"
+caveat = "missing_periods"
+
+# --- The first query stops short of December: one targeted follow-up -----------
+[[cases]]
+id = "follow_up_for_a_missing_period"
+objective = "Which country's revenue fell most between July and December 2025?"
+as_of = "2025-12-31"
+replans = 1
+
+[[cases.plans]]
+objective_restated = "The country whose completed revenue fell most from July to December 2025."
+period = { from = "2025-07-01", to = "2025-12-31" }
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month in the second half of 2025", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "period_change", input = "s1", from_period = "2025-07", to_period = "2025-12" }, depends_on = ["s1"] },
+]
+
+[[cases.plans]]
+objective_restated = "The same, with December included."
+period = { from = "2025-07-01", to = "2025-12-31" }
+steps = [
+  { id = "a", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "b", tool = "compute", compute = { op = "period_change", input = "a", from_period = "2025-07", to_period = "2025-12" }, depends_on = ["a"] },
+  { id = "c", tool = "compute", compute = { op = "rank", input = "b", by = "pct_change", order = "asc", top = 1 }, depends_on = ["b"] },
+]
+
+[cases.sql]
+"Completed revenue per country per month in the second half of 2025" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2025-12-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2025-12-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.findings]]
+topic = "largest_decrease"
+metric = "pct_change"
+fact = "largest_decline_country_h2"
+segment = "country"
+value = "pct_change"

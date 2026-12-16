@@ -287,6 +287,10 @@ class Settings(BaseSettings):
     agent_max_evidence_bytes: int = Field(
         default=2_000_000, ge=10_000, alias="AGENT_MAX_EVIDENCE_BYTES"
     )
+    # Findings that rest on a cached answer older than this say so (VAL-2).
+    agent_max_evidence_age_seconds: int = Field(
+        default=3600, ge=0, alias="AGENT_MAX_EVIDENCE_AGE_SECONDS"
+    )
     # Longest evidence summary shown to the planner (EVD-3).
     agent_summary_max_chars: int = Field(
         default=2_000, ge=200, le=20_000, alias="AGENT_SUMMARY_MAX_CHARS"

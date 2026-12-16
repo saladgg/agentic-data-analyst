@@ -339,7 +339,9 @@ the runner from the **run row**, never from plan content, so a plan can't
 change whose scope it runs in. Errors map to a closed set:
 `unsafe_sql`, `query_failed`, `query_too_expensive`, `query_timeout`,
 `llm_unavailable`, `dependency_unavailable`, `budget_exceeded`,
-`contract_mismatch`, `truncated_input`. Each has a retry policy (RELY-1).
+`contract_mismatch`, `truncated_input`, and (since CALC-1)
+`invalid_input` and `insufficient_evidence`. Each has a retry policy
+(RELY-1).
 
 ### 6.5 Evidence and metrics
 

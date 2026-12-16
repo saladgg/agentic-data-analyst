@@ -1,6 +1,6 @@
 """
-Bounded, deterministic summaries of evidence for the planner (agent
-backlog EVD-3).
+Bounded, deterministic summaries of evidence and metrics for the planner
+(agent backlog EVD-3).
 
 The model never sees a whole result: it sees the question, the columns
 and their roles, the row count, whether the result was cut off, the first
@@ -13,7 +13,7 @@ import json
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from ai_bi_analytics.agent.models import Evidence, Step
+from ai_bi_analytics.agent.models import COMPUTE, Evidence, Metric, Step
 from ai_bi_analytics.services.prompting import untrusted_block
 
 DEFAULT_EDGE_ROWS = 3
@@ -99,9 +99,28 @@ def summarise(
 
 def summarise_failure(step: Step, *, max_chars: int) -> str:
     """A failed step, for a re-plan: what it asked and why it failed."""
-    question = str(step.input.get("question", "")) if step.input else ""
     text = (
         f"step {step.step_id} ({step.tool}) failed: {step.error_code}: "
-        f"{step.error_message}" + (f"\nquestion: {question}" if question else "")
+        f"{step.error_message}"
     )
+    if question := step.input.get("question"):
+        text += f"\nquestion: {question}"
+    elif step.tool == COMPUTE:
+        text += f"\ninput: {json.dumps(step.input, separators=(',', ':'))}"
     return untrusted_block("failed_step", text[:max_chars])
+
+
+def summarise_metrics(
+    step: Step, metrics: tuple[Metric, ...], *, max_chars: int
+) -> str:
+    """A completed compute step, for a re-plan: what it made, first few shown."""
+    lines = [
+        f"step {step.step_id} (compute): "
+        + json.dumps(step.input, separators=(",", ":")),
+        f"metrics: {len(metrics)}",
+    ]
+    for metric in metrics[: 2 * DEFAULT_EDGE_ROWS]:
+        value = metric.undefined if metric.value is None else f"{metric.value:f}"
+        where = ", ".join(p for p in (metric.segment, metric.period) if p)
+        lines.append(f"  {metric.name} ({where or 'overall'}): {value}")
+    return untrusted_block("evidence", "\n".join(lines)[:max_chars])

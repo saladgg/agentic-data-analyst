@@ -24,7 +24,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
-from ai_bi_analytics.agent.models import Evidence
+from ai_bi_analytics.agent.models import Evidence, Metric
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import AppError, RunStoppedError
 from ai_bi_analytics.db.errors import translate_db_error
@@ -42,6 +42,10 @@ class ToolErrorCode(StrEnum):
     BUDGET_EXCEEDED = "budget_exceeded"
     CONTRACT_MISMATCH = "contract_mismatch"
     TRUNCATED_INPUT = "truncated_input"
+    # compute: the input step's result can't be used for the operation.
+    INVALID_INPUT = "invalid_input"
+    # compute: the data has nothing for a requested period (asked once).
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
 
 
 # Failures a different plan can avoid: the question, not the system, was
@@ -52,6 +56,9 @@ REPLANNABLE = frozenset(
         ToolErrorCode.QUERY_FAILED,
         ToolErrorCode.UNSAFE_SQL,
         ToolErrorCode.QUERY_TOO_EXPENSIVE,
+        ToolErrorCode.TRUNCATED_INPUT,
+        ToolErrorCode.INVALID_INPUT,
+        ToolErrorCode.INSUFFICIENT_EVIDENCE,
     }
 )
 
@@ -96,6 +103,19 @@ def tool_error(exc: Exception) -> ToolError | None:
     return ToolError(code, error.public_message)
 
 
+@dataclass(frozen=True)
+class StepResult:
+    """A completed step's stored result, as another step's input."""
+
+    step_id: str
+    tool: str
+    # ask_data: the query result, and the period granularity it expected.
+    evidence: Evidence | None = None
+    period_hint: str | None = None
+    # compute: the metrics.
+    metrics: tuple[Metric, ...] = ()
+
+
 @dataclass
 class ToolContext:
     """What a tool may use. Built by the runner from the run row."""
@@ -118,6 +138,12 @@ class ToolContext:
     checkpoint: Callable[[], None]
     # Stores evidence; RunStoppedError when it would pass the run's cap.
     save_evidence: Callable[[Evidence], None]
+    # A completed step of this run, by id (KeyError for any other).
+    load_step: Callable[[str], StepResult]
+    save_metrics: Callable[[tuple[Metric, ...]], None]
+    # Whether a step may still send the run back to ask for data it lacks
+    # (insufficient_evidence): once per run, if the budget allows.
+    may_follow_up: bool
 
     def check_time(self) -> None:
         """

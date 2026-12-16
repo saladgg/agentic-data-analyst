@@ -1,5 +1,5 @@
 """
-Analysis runs (agent backlog RUN-7, RUN-9). Mounted under /api/v1 only when
+Analysis runs (agent backlog RUN-7, RUN-9, VAL-1). Mounted under /api/v1 only when
 AGENT_ENABLED.
 
 Submitting and cancelling count against the client's rate limit. Reading a
@@ -32,6 +32,10 @@ from ai_bi_analytics.schemas.runs import (
     EvidenceDetail,
     EvidenceListResponse,
     EvidenceOut,
+    FindingListResponse,
+    FindingOut,
+    MetricListResponse,
+    MetricOut,
     PlanHistoryResponse,
     PlanOut,
     RunListResponse,
@@ -166,6 +170,33 @@ def get_evidence(
         principal.client_id, str(run_id), str(evidence_id)
     )
     return EvidenceDetail.from_evidence(evidence)
+
+
+@router.get("/runs/{run_id}/metrics", response_model=MetricListResponse)
+def list_metrics(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> MetricListResponse:
+    """Every number the run computed, with the evidence behind it."""
+    metrics = agent.store.list_metrics(principal.client_id, str(run_id))
+    return MetricListResponse(metrics=[MetricOut.from_metric(m) for m in metrics])
+
+
+@router.get("/runs/{run_id}/findings", response_model=FindingListResponse)
+def list_findings(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> FindingListResponse:
+    """What the run found, once it has finished; empty until then."""
+    findings = agent.store.list_findings(principal.client_id, str(run_id))
+    metrics = {
+        m.id: m for m in agent.store.list_metrics(principal.client_id, str(run_id))
+    }
+    return FindingListResponse(
+        findings=[FindingOut.from_finding(f, metrics) for f in findings]
+    )
 
 
 @router.get("/runs/{run_id}/events", response_model=EventListResponse)

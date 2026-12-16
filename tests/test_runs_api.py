@@ -157,6 +157,49 @@ def test_evidence_lists_provenance_and_serves_rows(agent_client, fake_llm):
     assert detail == {**item, "rows": []}
 
 
+def test_findings_and_metrics(agent_client, fake_llm):
+    fake_llm.sql = (
+        "SELECT 'Kenya' AS country, 3 AS revenue "
+        "FROM (SELECT COUNT(*) AS n FROM products) AS one "
+        "UNION ALL SELECT 'Uganda', 1 FROM (SELECT COUNT(*) AS n FROM products) AS one"
+    )
+    fake_llm.plans = [
+        plan_json(
+            {
+                "question": "Revenue per country?",
+                "expects": {"segment": "country", "measure": "revenue"},
+            },
+            {"tool": "compute", "compute": {"op": "share", "input": "s1"}},
+            period={"from": "2025-01-01", "to": "2025-12-31"},
+        )
+    ]
+
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    assert agent_client.get(f"{RUNS}/{run_id}").json()["status"] == "completed"
+    plan = agent_client.get(f"{RUNS}/{run_id}/plan").json()["current"]
+    assert plan["period"] == {"start": "2025-01-01", "end": "2025-12-31"}
+    metrics = agent_client.get(f"{RUNS}/{run_id}/metrics").json()["metrics"]
+    assert [(m["id"], m["segment"], m["value"]) for m in metrics] == [
+        ("s2m1", "Kenya", "75.0000"),
+        ("s2m2", "Uganda", "25.0000"),
+    ]
+    (finding,) = agent_client.get(f"{RUNS}/{run_id}/findings").json()["findings"]
+    assert (finding["kind"], finding["topic"], finding["segment"]) == (
+        "comparison",
+        "largest_share",
+        "Kenya",
+    )
+    assert finding["validated"] is True and finding["caveats"] == []
+    assert finding["metrics"] == [metrics[0]]
+    assert metrics[0]["denominator"] == {
+        "label": "revenue of all 2 segments returned",
+        "value": "4",
+    }
+    evidence = agent_client.get(f"{RUNS}/{run_id}/evidence").json()["evidence"]
+    assert finding["evidence_ids"] == [evidence[0]["id"]]
+
+
 def test_unknown_evidence_is_not_found(agent_client, agent_settings):
     worker_mode(agent_settings)
     run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
@@ -267,6 +310,8 @@ def test_list_runs(agent_client, agent_settings):
         ("get", "/events"),
         ("get", "/plan"),
         ("get", "/evidence"),
+        ("get", "/metrics"),
+        ("get", "/findings"),
         ("post", "/cancel"),
     ],
 )

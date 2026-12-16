@@ -270,6 +270,89 @@ def test_evidence_mismatches_are_reported(db_url, tmp_path):
     assert reasons["rows"].startswith("evidence 1 rows differ")
 
 
+COMPUTED = f"""
+[[cases]]
+id = "top_country"
+objective = "Which country has the most customers?"
+as_of = "2025-12-31"
+
+[[cases.plans]]
+[[cases.plans.steps]]
+id = "s1"
+tool = "ask_data"
+question = "Customers per country"
+expects = {{ segment = "country", measure = "customers" }}
+[[cases.plans.steps]]
+id = "s2"
+tool = "compute"
+compute = {{ op = "rank", input = "s1", by = "value", order = "desc", top = 1 }}
+
+[cases.sql]
+"Customers per country" = ["{PER_COUNTRY}"]
+
+[[cases.evidence]]
+roles = ["measure", "segment"]
+sql = "{PER_COUNTRY}"
+
+[[cases.findings]]
+topic = "highest"
+metric = "value"
+sql = "{PER_COUNTRY} ORDER BY customers DESC LIMIT 1"
+segment = "country"
+value = "customers"
+"""
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        ("", "", "ok"),
+        ('topic = "highest"', 'topic = "lowest"', "no finding: lowest value for Kenya"),
+        (
+            'value = "customers"',
+            'value = "wrong"',
+            "highest value for Kenya is 4, expected 5.0",
+        ),
+        (
+            'value = "customers"',
+            'value = "customers"\ncaveat = "tie"',
+            "highest value for Kenya lacks the caveat tie",
+        ),
+    ],
+)
+def test_findings_are_scored_on_identity_and_value(db_url, tmp_path, old, new, reason):
+    path = tmp_path / "cases.toml"
+    text = COMPUTED.replace(old, new) if old else COMPUTED
+    if "wrong" in new:
+        text = text.replace(
+            f"{PER_COUNTRY} ORDER BY",
+            "SELECT country, COUNT(id) + 1 AS wrong, COUNT(id) AS customers "
+            "FROM customers GROUP BY country ORDER BY",
+        )
+    path.write_text(text)
+
+    (result,) = agent_run.run(db_url, cases_path=path)
+
+    assert result.reason == reason
+    assert result.passed is (reason == "ok") and result.findings == 1
+
+
+def test_the_milestone_case_scores_the_planted_decline():
+    cases = {c.id: c for c in agent_run.load_agent_cases()}
+
+    (finding,) = cases["milestone_largest_decline"].findings
+
+    assert (finding.topic, finding.metric) == ("largest_decrease", "pct_change")
+    assert (finding.segment, finding.value) == ("country", "pct_change")
+    assert {c.id for c in cases.values() if c.findings} == {
+        "milestone_largest_decline",
+        "fastest_growing_category",
+        "revenue_share_by_segment",
+        "total_with_a_missing_month",
+        "follow_up_for_a_missing_period",
+    }
+
+
 def test_a_failed_run_reports_its_error(db_url, tmp_path):
     path = tmp_path / "cases.toml"
     path.write_text(

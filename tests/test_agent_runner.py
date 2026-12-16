@@ -129,6 +129,8 @@ def test_run_completes_through_the_query_pipeline(agent, fake_llm):
         "step_started",
         "step_finished",
         "status",
+        "validation",
+        "status",
     ]
 
 
@@ -655,3 +657,221 @@ def test_guarded_provider_checks_before_each_call_and_sums_usage():
     assert guarded.usage == LLMUsage(20, 10)
     assert guarded.name == "fake"
     assert not inner.closed
+
+
+# ---------------------------------------------------------------------------
+# Computing and analysing (agent backlog CALC-1, VAL-1, VAL-2)
+# ---------------------------------------------------------------------------
+
+PER_MONTH = {"period": "month", "segment": "country", "measure": "revenue"}
+
+
+def sql_rows(*rows):
+    """A query with fixed rows (the store's test data isn't visible to runs)."""
+    return " UNION ALL ".join(
+        f"SELECT '{month}' AS month, '{country}' AS country, {revenue} AS revenue "
+        "FROM (SELECT COUNT(*) AS n FROM products) AS one"
+        for month, country, revenue in rows
+    )
+
+
+FULL = sql_rows(
+    ("2025-07", "Kenya", 10),
+    ("2025-12", "Kenya", 20),
+    ("2025-07", "Uganda", 10),
+    ("2025-12", "Uganda", 1),
+)
+SHORT = sql_rows(("2025-07", "Kenya", 10), ("2025-07", "Uganda", 10))
+CHANGE = {
+    "op": "period_change",
+    "input": "s1",
+    "from_period": "2025-07",
+    "to_period": "2025-12",
+}
+
+
+def change_plan(question="Revenue per country per month?", ids="abc"):
+    ask, change, rank = ids
+    return plan_json(
+        {"id": ask, "question": question, "expects": PER_MONTH},
+        {"id": change, "tool": "compute", "compute": {**CHANGE, "input": ask}},
+        {
+            "id": rank,
+            "tool": "compute",
+            "compute": {
+                "op": "rank",
+                "input": change,
+                "by": "pct_change",
+                "order": "asc",
+                "top": 1,
+            },
+        },
+        period={"from": "2025-07-01", "to": "2025-12-31"},
+    )
+
+
+def validation_event(agent, run):
+    (event,) = [
+        e for e in agent.store.list_events("acme", run.id) if e.type == "validation"
+    ]
+    return event.payload
+
+
+def test_a_run_finds_the_largest_decline(agent, fake_llm):
+    fake_llm.sql = FULL
+    fake_llm.plans = [change_plan()]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    (finding,) = agent.store.list_findings("acme", run.id)
+    metrics = {m.id: m for m in agent.store.list_metrics("acme", run.id)}
+    headline = metrics[finding.metric_ids[0]]
+    assert (finding.topic, finding.segment, finding.validated) == (
+        "largest_decrease",
+        "Uganda",
+        True,
+    )
+    assert (headline.name, headline.value) == ("pct_change", -90)
+    (evidence,) = agent.store.list_evidence("acme", run.id)
+    assert finding.evidence_ids == (evidence.id,)
+    payload = validation_event(agent, run)
+    assert payload["findings"] == 1
+    assert {c["check"]: c["outcome"] for c in payload["checks"]} == {
+        "evidence": "ok",
+        "recompute": "ok",
+        "denominator": "ok",
+        "coverage": "caveat",  # August to November
+        "comparison_period": "ok",
+        "freshness": "ok",
+        "contradiction": "ok",
+    }
+    step = agent.store.list_steps("acme", run.id)[1]
+    assert step.output["op"] == "period_change"
+    assert len(step.output["metric_ids"]) == 8
+    assert len(fake_llm.sql_calls) == 1 and step.input_tokens == 0
+
+
+def test_a_missing_period_gets_one_follow_up_question(agent):
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            answers=[SHORT, FULL],
+            plans=[change_plan(), change_plan("Revenue, December included?")],
+        ),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    assert run.replans == 1
+    prompt = provider.plan_calls[1]["prompt"]
+    assert "insufficient_evidence: s1 has no data for 2025-12" in prompt
+    assert '"op":"period_change"' in prompt
+    # The re-planned compute steps follow their renumbered inputs.
+    assert [s.input.get("input") for s in run.plan.steps] == [None, "s3", "s4"]
+    assert len(agent.store.list_findings("acme", run.id)) == 1
+
+
+def test_data_that_stays_missing_is_a_limitation_not_a_loop(agent):
+    use_provider(
+        agent,
+        HookedProvider(answers=[SHORT, SHORT], plans=[change_plan(), change_plan()]),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    assert run.replans == 1
+    findings = agent.store.list_findings("acme", run.id)
+    assert {f.kind.value for f in findings} == {"limitation"}
+
+
+def test_a_replan_sees_the_metrics_so_far(agent):
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            answers=[FULL, BAD_SQL, BAD_SQL],
+            plans=[
+                plan_json(
+                    {"question": "Revenue?", "expects": PER_MONTH},
+                    {"tool": "compute", "compute": CHANGE},
+                    {"question": "Secrets?", "depends_on": ["s2"]},
+                ),
+                # Ranks what the first plan computed.
+                plan_json(
+                    {
+                        "id": "n1",
+                        "tool": "compute",
+                        "compute": {
+                            "op": "rank",
+                            "input": "s2",
+                            "by": "pct_change",
+                            "order": "desc",
+                            "top": 1,
+                        },
+                    }
+                ),
+            ],
+        ),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED, run.error_message
+    prompt = provider.plan_calls[1]["prompt"]
+    assert "step s2 (compute)" in prompt and "metrics: 8" in prompt
+    assert "value (Kenya, 2025-07): 10" in prompt
+    (finding,) = agent.store.list_findings("acme", run.id)
+    assert (finding.topic, finding.segment) == ("largest_increase", "Kenya")
+
+
+def test_a_wrong_number_fails_the_run(agent, fake_llm, monkeypatch):
+    """I-9: a run can't complete with a critical validation failure."""
+    from ai_bi_analytics.agent.tools import compute
+
+    monkeypatch.setattr(compute, "percent", lambda part, whole: part)
+    fake_llm.sql = FULL
+    fake_llm.plans = [change_plan()]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "validation_failed")
+    assert run.error_message == "The findings didn't pass validation (recompute)."
+    # What was found is kept, marked as not valid.
+    (finding,) = agent.store.list_findings("acme", run.id)
+    assert not finding.validated
+    assert validation_event(agent, run)["checks"][1]["outcome"] == "failed"
+
+
+def test_a_run_resumed_while_analysing_finishes(agent, fake_llm):
+    run = planned(agent, Plan((), limitation="Nothing to ask."))
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = agent.store.transition(run, status, agent.runner.owner)
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert fake_llm.calls == []
+    assert validation_event(agent, run)["findings"] == 0
+
+
+def test_a_run_cancelled_before_analysis_is_cancelled(agent):
+    run = planned(agent, Plan((), limitation="Nothing to ask."))
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
+        run = agent.store.transition(run, status, agent.runner.owner)
+    agent.store.request_cancel("acme", run.id)
+
+    assert agent.runner.execute(run).status is RunStatus.CANCELLED
+
+
+def test_follow_ups_need_room(agent):
+    run = planned(agent)
+    assert agent.runner._may_follow_up(run)
+
+    configure(agent, agent_max_replans=0)
+    assert not agent.runner._may_follow_up(run)
+
+    configure(agent, agent_max_replans=2)
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_ask_data_calls=0)
+    assert not agent.runner._may_follow_up(run)

@@ -1,7 +1,7 @@
 """
-Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4).
+Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4, VAL-2).
 
-    queued ─► planning ─► executing ─► completed
+    queued ─► planning ─► executing ─► analysing ─► completed
                              │  ▲
                              ▼  │
                          replanning        (at most AGENT_MAX_REPLANS)
@@ -11,9 +11,15 @@ The planner turns the objective into a validated plan (agent/planner.py).
 Its steps run one at a time, in dependency order, each through a tool
 from the registry (agent/tools). When a step fails in a way a different
 question might avoid (a query the guard rejected or the database failed,
-an answer without the expected shape), the run goes back to the planner
+an answer without the expected shape or without a period a computation
+needs), the run goes back to the planner
 with what it has learned so far: summaries of the evidence gathered and
 the failure. Other failures fail the run.
+
+When the steps are done, code assembles findings from the computed metrics
+(agent/findings.py) and checks them against the evidence
+(agent/validation.py). A wrong number fails the run: it can't complete
+with a critical validation failure (invariant I-9).
 
 Every state change goes through ``RunStore.transition``, which checks the
 transition table and that this runner still holds the lease. Each step's
@@ -46,14 +52,18 @@ from opentelemetry.trace import Link
 from sqlalchemy.orm import Session, sessionmaker
 
 from ai_bi_analytics.agent.budget import GuardedProvider, RunBudget
+from ai_bi_analytics.agent.findings import assemble
 from ai_bi_analytics.agent.models import (
     CANCELLED_CODE,
+    COMPUTE,
     Evidence,
+    Metric,
     Plan,
     PlanStep,
     Run,
     RunErrorCode,
     RunStatus,
+    Step,
     StepStatus,
 )
 from ai_bi_analytics.agent.planner import (
@@ -63,15 +73,22 @@ from ai_bi_analytics.agent.planner import (
     renumber,
     topological_order,
 )
-from ai_bi_analytics.agent.store import RunStore, StaleRunError
-from ai_bi_analytics.agent.summary import summarise, summarise_failure
+from ai_bi_analytics.agent.store import Analysis, RunStore, StaleRunError
+from ai_bi_analytics.agent.summary import (
+    summarise,
+    summarise_failure,
+    summarise_metrics,
+)
 from ai_bi_analytics.agent.tools import (
+    StepResult,
     ToolContext,
     ToolError,
+    ToolErrorCode,
     ToolRegistry,
     default_registry,
     tool_error,
 )
+from ai_bi_analytics.agent.validation import validate_findings
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import AppError, RunStoppedError
@@ -228,8 +245,12 @@ class RunRunner:
                 if self._unresolved_failures(run):
                     run = self._plan(run)
                 run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+            if run.status is RunStatus.ANALYSING:
+                return self._analyse(run)
             try:
-                return self._execute(run, stop)
+                run = self._execute(run, stop)
+                if run.status is RunStatus.EXECUTING:  # asked to stop
+                    return run
             except _Replan as replan:
                 run = replan.run
                 if run.replans >= self.deps.cfg.agent_max_replans:
@@ -249,7 +270,7 @@ class RunRunner:
                 return run
             run = self._checkpoint(run)
             run = self._run_step(run, step, position)
-        return self._finish(run, RunStatus.COMPLETED)
+        return self.store.transition(run, RunStatus.ANALYSING, self.owner)
 
     def _checkpoint(self, run: Run, in_flight_tokens: int = 0) -> Run:
         """Stops the run if it was cancelled, taken over, or is out of budget."""
@@ -294,6 +315,7 @@ class RunRunner:
         """Plans the run (again), with what earlier steps found."""
         cfg = self.deps.cfg
         failures = self._unresolved_failures(run)
+        completed = self.store.completed_steps(run)
         llm, guarded = self._guarded_llm(run)
         pipeline = self.deps.build_pipeline(llm)
         with self.deps.session_factory() as db:
@@ -306,10 +328,13 @@ class RunRunner:
             evidence=tuple(
                 summarise(e, max_chars=cfg.agent_summary_max_chars)
                 for e in self.store.run_evidence(run)
-            ),
+            )
+            + self._computed(run, completed),
             failures=tuple(failures),
         )
-        done = frozenset(self.store.completed_step_ids(run))
+        done = {
+            s.step_id: PlanStep(s.step_id, s.tool, dict(s.input)) for s in completed
+        }
         with tracer.start_as_current_span("agent.plan") as span:
             span.set_attribute("aibi.plan.version", run.plan_version + 1)
             try:
@@ -329,7 +354,7 @@ class RunRunner:
                     f"The planner couldn't produce a plan: {exc.public_message}",
                 ) from exc
             span.set_attribute("aibi.plan.steps", len(plan.steps))
-        taken = done | {s.step_id for s in self.store.failed_steps(run)}
+        taken = {*done, *(s.step_id for s in self.store.failed_steps(run))}
         return self.store.save_plan(
             run,
             renumber(plan, taken),
@@ -337,6 +362,19 @@ class RunRunner:
             reason="; ".join(failures) if failures else None,
             input_tokens=spent.input_tokens,
             output_tokens=spent.output_tokens,
+        )
+
+    def _computed(self, run: Run, completed: list[Step]) -> tuple[str, ...]:
+        """Summaries of the metrics completed compute steps made."""
+        metrics = self._metrics_by_step(run)
+        return tuple(
+            summarise_metrics(
+                step,
+                metrics[step.step_id],
+                max_chars=self.deps.cfg.agent_summary_max_chars,
+            )
+            for step in completed
+            if step.tool == COMPUTE
         )
 
     def _charge(self, run: Run, usage: LLMUsage) -> None:
@@ -380,6 +418,11 @@ class RunRunner:
                 audit=self.deps.audit,
                 checkpoint=lambda: self._check_step(run, guarded),
                 save_evidence=lambda evidence: self._save_evidence(run, evidence),
+                load_step=lambda step_id: self._load_step(run, step_id),
+                save_metrics=lambda metrics: self.store.add_metrics(
+                    run, self.owner, metrics
+                ),
+                may_follow_up=self._may_follow_up(run),
             )
             try:
                 output = tool.run(tool.input_model.model_validate(step.input), ctx)
@@ -426,6 +469,44 @@ class RunRunner:
                 f"The run's evidence reached its size limit ({limit} bytes).",
             )
 
+    def _metrics_by_step(self, run: Run) -> dict[str, tuple[Metric, ...]]:
+        by_step: dict[str, tuple[Metric, ...]] = {}
+        for metric in self.store.run_metrics(run):
+            by_step[metric.step_id] = (*by_step.get(metric.step_id, ()), metric)
+        return by_step
+
+    def _results(self, run: Run) -> dict[str, StepResult]:
+        """What each completed step produced, by step id."""
+        evidence = {e.id: e for e in self.store.run_evidence(run)}
+        metrics = self._metrics_by_step(run)
+        return {
+            step.step_id: StepResult(
+                step_id=step.step_id,
+                tool=step.tool,
+                # The evidence the step's output names: an attempt that
+                # crashed before finishing may have left another row.
+                evidence=evidence.get((step.output or {}).get("evidence_id", "")),
+                period_hint=(step.input.get("expects") or {}).get("period"),
+                metrics=metrics.get(step.step_id, ()),
+            )
+            for step in self.store.completed_steps(run)
+        }
+
+    def _load_step(self, run: Run, step_id: str) -> StepResult:
+        return self._results(run)[step_id]
+
+    def _may_follow_up(self, run: Run) -> bool:
+        """Whether a step may ask for missing data: once, if there's room."""
+        asked = any(
+            step.error_code == ToolErrorCode.INSUFFICIENT_EVIDENCE
+            for step in self.store.failed_steps(run)
+        )
+        return (
+            not asked
+            and run.replans < self.deps.cfg.agent_max_replans
+            and run.usage.ask_data_calls < self.deps.budget.max_ask_data_calls
+        )
+
     def _fail_step(
         self, run: Run, step: PlanStep, usage: LLMUsage, code: str, message: str
     ) -> Run:
@@ -449,6 +530,50 @@ class RunRunner:
         metrics.agent_run_tokens.add(usage.output_tokens, {"type": "output"})
 
     # ------------------------------------------------------------------
+    # Analysis
+    # ------------------------------------------------------------------
+
+    def _analyse(self, run: Run) -> Run:
+        """
+        Assembles and validates the findings, and ends the run with them.
+        Nothing is stored until it ends, so a resumed run just does it again.
+        """
+        run = self._checkpoint(run)
+        with tracer.start_as_current_span("agent.analyse") as span:
+            now = self.store.clock()
+            found = self.store.run_metrics(run)
+            validation = validate_findings(
+                assemble(found, now=now),
+                found,
+                [r for r in self._results(run).values() if r.evidence is not None],
+                period=cast(Plan, run.plan).period,
+                as_of=run.as_of,
+                now=now,
+                max_evidence_age=timedelta(
+                    seconds=self.deps.cfg.agent_max_evidence_age_seconds
+                ),
+            )
+            span.set_attribute("aibi.findings", len(validation.findings))
+            for check in validation.checks:
+                metrics.agent_validations.add(
+                    1, {"check": check.name, "outcome": check.outcome}
+                )
+        analysis = Analysis(
+            validation.findings, [c.to_json() for c in validation.checks]
+        )
+        if not validation.failures:
+            return self._finish(run, RunStatus.COMPLETED, analysis=analysis)
+        failed = ", ".join(c.name for c in validation.failures)
+        logger.error("Run failed validation: %s", failed)
+        return self._finish(
+            run,
+            RunStatus.FAILED,
+            RunErrorCode.VALIDATION_FAILED,
+            f"The findings didn't pass validation ({failed}).",
+            analysis,
+        )
+
+    # ------------------------------------------------------------------
     # Endings
     # ------------------------------------------------------------------
 
@@ -464,6 +589,7 @@ class RunRunner:
         status: RunStatus,
         error_code: str | None = None,
         error_message: str | None = None,
+        analysis: Analysis | None = None,
     ) -> Run:
         try:
             return self.store.transition(
@@ -472,6 +598,7 @@ class RunRunner:
                 self.owner,
                 error_code=error_code,
                 error_message=error_message,
+                analysis=analysis,
             )
         except StaleRunError:
             logger.warning("Couldn't finish the run: another worker has it")

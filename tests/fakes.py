@@ -22,6 +22,7 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
             "objective_restated": extra.get("objective_restated", "restated"),
             "assumptions": extra.get("assumptions", []),
             "limitation": limitation,
+            "period": extra.get("period", {"from": None, "to": None}),
             "steps": [
                 {
                     "id": step.get("id", f"s{i}"),
@@ -33,6 +34,7 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
                         "measure": None,
                         **step.get("expects", {}),
                     },
+                    "compute": step.get("compute"),
                     "depends_on": step.get("depends_on", []),
                 }
                 for i, step in enumerate(steps, 1)

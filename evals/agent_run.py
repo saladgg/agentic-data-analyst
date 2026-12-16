@@ -1,6 +1,6 @@
 """
 Run the agent cases through the real run machinery and score them (agent
-backlog EVAL-1).
+backlog EVAL-1, EVAL-2).
 
     python -m evals.agent_run --database-url URL [--provider replay|live]
 
@@ -9,8 +9,9 @@ submitted as a run and executed inline: the planner, plan validation, the
 tools, the result contract, evidence and re-planning all run for real
 against the seeded shop. The case then checks the outcome: the run's
 status, how many re-plans it took, the evidence it kept (the roles each
-result has, and its rows against a reference query) and whether it
-reported a limitation.
+result has, and its rows against a reference query), whether it reported a
+limitation, and its findings: the headline metric's identity (topic,
+metric, segment) and value against a known answer, never any wording.
 
 - ``replay`` (CI): the planner's answers come from the case's ``plans``
   (in order) and SQL generation's from its ``sql`` table, keyed by the
@@ -37,7 +38,7 @@ from typing import Any, cast
 
 import redis
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import Evidence, Run
+from ai_bi_analytics.agent.models import Evidence, Finding, Metric, Run
 from ai_bi_analytics.agent.runner import RunnerDeps, RunRunner
 from ai_bi_analytics.agent.store import NewRun, RunStore
 from ai_bi_analytics.core.config import Settings
@@ -63,7 +64,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from evals import dataset
 from evals.facts import load_facts
 from evals.run import CONTEXT, DEFAULT_SCHEMA, CountingProvider, eval_settings
-from evals.scoring import rows_match
+from evals.scoring import normalise, rows_match
 
 HERE = Path(__file__).resolve().parent
 AGENT_CASES = HERE / "agent_cases.toml"
@@ -80,6 +81,22 @@ class ExpectedEvidence:
 
 
 @dataclass(frozen=True)
+class ExpectedFinding:
+    """
+    A validated finding the run must have. ``sql`` returns one row with
+    the known answer: ``segment`` and ``value`` name its columns.
+    """
+
+    topic: str
+    metric: str
+    sql: str
+    value: str
+    segment: str | None = None
+    # A caveat code the finding must carry.
+    caveat: str | None = None
+
+
+@dataclass(frozen=True)
 class AgentCase:
     id: str
     objective: str
@@ -88,6 +105,7 @@ class AgentCase:
     replans: int = 0
     limitation: bool = False
     evidence: tuple[ExpectedEvidence, ...] = ()
+    findings: tuple[ExpectedFinding, ...] = ()
     # Replay only.
     plans: tuple[str, ...] = ()
     sql: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -99,14 +117,28 @@ def normalise_question(question: str) -> str:
     return " ".join(first.lower().split())
 
 
-def _expected_evidence(raw: dict[str, Any], facts: dict[str, str]) -> ExpectedEvidence:
+def _reference_sql(raw: dict[str, Any], facts: dict[str, str]) -> str:
     if ("sql" in raw) == ("fact" in raw):
-        raise ValueError("expected evidence needs exactly one of `sql` and `fact`")
-    sql = raw["sql"] if "sql" in raw else facts[raw["fact"]]
+        raise ValueError("an expected result needs exactly one of `sql` and `fact`")
+    return raw["sql"] if "sql" in raw else facts[raw["fact"]]
+
+
+def _expected_evidence(raw: dict[str, Any], facts: dict[str, str]) -> ExpectedEvidence:
     return ExpectedEvidence(
         roles=tuple(sorted(raw.get("roles", ()))),
-        sql=sql,
+        sql=_reference_sql(raw, facts),
         ordered=raw.get("ordered", False),
+    )
+
+
+def _expected_finding(raw: dict[str, Any], facts: dict[str, str]) -> ExpectedFinding:
+    return ExpectedFinding(
+        topic=raw["topic"],
+        metric=raw["metric"],
+        sql=_reference_sql(raw, facts),
+        value=raw["value"],
+        segment=raw.get("segment"),
+        caveat=raw.get("caveat"),
     )
 
 
@@ -123,6 +155,9 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
             limitation=item.get("limitation", False),
             evidence=tuple(
                 _expected_evidence(e, fact_sql) for e in item.get("evidence", ())
+            ),
+            findings=tuple(
+                _expected_finding(f, fact_sql) for f in item.get("findings", ())
             ),
             plans=tuple(
                 p if isinstance(p, str) else json.dumps(p)
@@ -186,6 +221,7 @@ class AgentCaseResult:
     status: str
     replans: int
     evidence: int
+    findings: int
     llm_calls: int
     input_tokens: int
     output_tokens: int
@@ -213,8 +249,40 @@ def _typed_rows(evidence: Evidence) -> list[tuple[Any, ...]]:
     ]
 
 
+def _finding_problem(
+    want: ExpectedFinding,
+    findings: list[Finding],
+    metrics: dict[str, Metric],
+    session: Session,
+) -> str | None:
+    (row,) = session.execute(text(want.sql)).mappings()
+    session.rollback()
+    segment = row[want.segment] if want.segment else None
+    value = normalise(row[want.value])
+    where = f"{want.topic} {want.metric} for {segment or 'everything'}"
+    for finding in findings:
+        headline = metrics[finding.metric_ids[0]]
+        if (finding.topic, headline.name, headline.segment) != (
+            want.topic,
+            want.metric,
+            segment,
+        ):
+            continue
+        if not finding.validated or normalise(headline.value) != value:
+            return f"{where} is {headline.value}, expected {value}"
+        if want.caveat and want.caveat not in {c.code for c in finding.caveats}:
+            return f"{where} lacks the caveat {want.caveat}"
+        return None
+    return f"no finding: {where}"
+
+
 def score(
-    case: AgentCase, run: Run, evidence: list[Evidence], session: Session
+    case: AgentCase,
+    run: Run,
+    evidence: list[Evidence],
+    findings: list[Finding],
+    metrics: dict[str, Metric],
+    session: Session,
 ) -> str | None:
     """Why the run doesn't match the case; None when it does."""
     if run.status.value != case.status:
@@ -235,6 +303,10 @@ def score(
         session.rollback()
         if not rows_match(expected, _typed_rows(got), ordered=want.ordered):
             return f"evidence {i} rows differ: {list(got.rows)[:3]!r}"
+    for expected_finding in case.findings:
+        problem = _finding_problem(expected_finding, findings, metrics, session)
+        if problem:
+            return problem
     return None
 
 
@@ -282,8 +354,10 @@ def run_case(
         store.get_evidence(EVAL_CLIENT, run.id, e.id)
         for e in store.list_evidence(EVAL_CLIENT, run.id)
     ]
+    findings = store.list_findings(EVAL_CLIENT, run.id)
+    metrics = {m.id: m for m in store.list_metrics(EVAL_CLIENT, run.id)}
     with sessions() as session:
-        reason = score(case, run, evidence, session)
+        reason = score(case, run, evidence, findings, metrics, session)
     return AgentCaseResult(
         id=case.id,
         passed=reason is None,
@@ -291,6 +365,7 @@ def run_case(
         status=run.status.value,
         replans=run.replans,
         evidence=len(evidence),
+        findings=len(findings),
         llm_calls=counter.calls,
         input_tokens=counter.usage.input_tokens,
         output_tokens=counter.usage.output_tokens,

@@ -73,13 +73,17 @@ reference queries recompute their expected rows on every run.
 
 ## Analysis runs
 
-`agent_cases.toml` holds objectives for the agent (agent backlog EVAL-1).
+`agent_cases.toml` holds objectives for the agent (agent backlog EVAL-1,
+EVAL-2).
 Each runs as a real analysis run, executed inline: the planner, plan
 validation, the tools, the result contract, evidence and re-planning all
 run, against the seeded shop. A case checks the run's final status, how
 many times it re-planned, whether it reported a limitation, and each piece
 of evidence: the roles its columns play and its rows, against a reference
 query (`sql`, or a `fact` from `facts.toml`) with the scoring above.
+Findings are scored on what they claim: the topic, the headline metric,
+its segment and its value (to 2 decimals) against a known answer, and
+that they passed validation. Wording is never scored.
 
 ```bash
 make eval-agent-replay   # recorded plans and SQL: deterministic, must score 100%
@@ -92,7 +96,10 @@ first line, so a contract retry (which appends why the last answer didn't
 fit) takes the next recorded answer. The cases cover a two-question plan,
 a three-step plan that starts with `describe_scope`, a result with the
 wrong shape fixed by the rephrase, a re-plan after a query that kept
-failing, and an objective the data can't answer.
+failing, an objective the data can't answer, and five that compute: the
+milestone question (the largest decline), the fastest-growing category,
+revenue shares, a total over a series with a missing month (which must say
+so), and a follow-up question when the first query missed a period.
 
 The cases use Postgres date functions, so they need a Postgres
 `EVAL_DATABASE_URL` (`make test-postgres` and CI run them);
