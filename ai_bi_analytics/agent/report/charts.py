@@ -11,14 +11,20 @@ Every chart sits next to a table with its numbers.
 
 The colours are a categorical palette checked for colour-blind separation
 in this order, on white. Past eight series no more colours are made up:
-the chart keeps the segments the findings name.
+the chart keeps the segments the findings name. When the findings name
+some of a chart's segments, those keep their colours and the others are
+grey: the chart points at what the text says.
+
+Each value carries ``trace``: the metric it shows, or the query result it
+was read from. The web app opens it when the mark is selected.
 """
 
 from collections.abc import Sequence
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
-from ai_bi_analytics.agent.models import Metric, Unit
+from ai_bi_analytics.agent.models import FindingKind, Metric, Unit
 from ai_bi_analytics.agent.report.facts import ReportFacts
 from ai_bi_analytics.agent.report.format import (
     capitalised,
@@ -49,10 +55,15 @@ PALETTE = (
     "#6a4ce2",
     "#ec4647",
 )
+# Segments no finding names, beside ones that are: 3:1 on white.
+CONTEXT = "#8a90a2"
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 MAX_SERIES = len(PALETTE)
 MAX_POINTS = 400
 MAX_BARS = 20
+MAX_END_LABEL = 20
+# Between line ends, as a part of the axis: any closer and names overlap.
+MIN_END_GAP = Decimal("0.07")
 
 CONFIG: dict[str, Any] = {
     "background": "#ffffff",
@@ -68,6 +79,7 @@ CONFIG: dict[str, Any] = {
         "titleFontWeight": "normal",
         "labelLimit": 180,
     },
+    "text": {"fontSize": 12},
     "legend": {"labelColor": INK, "titleColor": MUTED, "titleFontWeight": "normal"},
 }
 
@@ -82,6 +94,38 @@ def _spec(title: str, description: str, values: list[dict[str, Any]]) -> dict[st
         "data": {"values": values},
         "config": CONFIG,
     }
+
+
+def _focus(
+    facts: ReportFacts, evidence_ids: Sequence[str], segments: Sequence[str | None]
+) -> set[str]:
+    """The segments to point at: the findings', unless that is all or none."""
+    named = {
+        f.segment
+        for f in facts.findings
+        if f.kind is not FindingKind.LIMITATION
+        and not set(evidence_ids).isdisjoint(f.evidence_ids)
+    }
+    focus = {s for s in segments if s is not None and s in named}
+    return focus if len(focus) < len(segments) else set()
+
+
+def _colours(segments: Sequence[str | None], focus: set[str]) -> list[str]:
+    """One per segment: the same for a segment in every chart of a report."""
+    own = dict(zip(sorted(focus), PALETTE, strict=False))
+    return [own.get(s or "", CONTEXT) for s in segments]
+
+
+def _room_for_names(
+    ends: Sequence[Decimal | None], names: Sequence[str], amounts: Sequence[Decimal]
+) -> bool:
+    """Whether the lines end far enough apart to be named there."""
+    present = sorted(e for e in ends if e is not None)
+    if len(present) < max(len(ends), 2) or max(map(len, names)) > MAX_END_LABEL:
+        return False
+    reach = [Decimal(0), *amounts]
+    axis = max(reach) - min(reach)
+    return all(b - a >= axis * MIN_END_GAP for a, b in pairwise(present))
 
 
 def line_chart(result: StepResult, facts: ReportFacts) -> ChartBlock | None:
@@ -107,6 +151,19 @@ def line_chart(result: StepResult, facts: ReportFacts) -> ChartBlock | None:
         + (f" for {', '.join(names)}" if len(names) > 1 or segments[0] else "")
         + ". The table gives the values."
     )
+    evidence_id = table.evidence.id
+    computed = {
+        (m.segment, m.period): m.id
+        for m in facts.metrics.values()
+        if m.name == "value" and m.op != "rank" and evidence_id in m.evidence_ids
+    }
+
+    def trace(segment: str | None, period: str) -> dict[str, str]:
+        metric_id = computed.get((segment, period))
+        if metric_id is not None:
+            return {"kind": "metric", "id": metric_id}
+        return {"kind": "evidence", "id": evidence_id}
+
     values = [
         {
             "period": period_name(table.axis.label(i)),
@@ -114,6 +171,7 @@ def line_chart(result: StepResult, facts: ReportFacts) -> ChartBlock | None:
             # An explicit null breaks the line where the data has no value.
             "value": float(amount) if amount is not None else None,
             "label": number(amount) if amount is not None else "no value",
+            "trace": trace(segment, table.axis.label(i)),
         }
         for segment, name in zip(segments, names, strict=True)
         for i in periods
@@ -121,41 +179,78 @@ def line_chart(result: StepResult, facts: ReportFacts) -> ChartBlock | None:
     ]
     spec = _spec(title, description, values)
     spec["height"] = 280
-    spec["mark"] = {
-        "type": "line",
-        "strokeWidth": 2,
-        "strokeCap": "round",
-        "strokeJoin": "round",
-        "invalid": "break-paths-show-path-domains",
-        "point": {"size": 64, "filled": True, "stroke": "#ffffff", "strokeWidth": 1},
+    focus = _focus(facts, [evidence_id], segments)
+    colours = _colours(segments, focus) if focus else list(PALETTE[: len(names)])
+    ends = [table.cells[s].get(table.high) for s in segments]
+    amounts = [a for s in segments for a in table.cells[s].values() if a is not None]
+    named = _room_for_names(ends, names, amounts)
+    x = {
+        "field": "period",
+        "type": "ordinal",
+        "sort": labels,
+        "title": capitalised(measure_name(roles["period"])),
+        "axis": {"labelAngle": 0, "labelOverlap": True},
     }
-    spec["encoding"] = {
-        "x": {
-            "field": "period",
-            "type": "ordinal",
-            "sort": labels,
-            "title": capitalised(measure_name(roles["period"])),
-            "axis": {"labelAngle": 0, "labelOverlap": True},
-        },
-        "y": {
-            "field": "value",
-            "type": "quantitative",
-            "title": capitalised(measure),
-            "axis": {"tickCount": 5, "domain": False, "ticks": False},
-        },
-        "color": {
-            "field": "segment",
-            "type": "nominal",
-            "title": segment_title,
-            "scale": {"domain": names, "range": list(PALETTE[: len(names)])},
-            "legend": {"orient": "top"} if len(names) > 1 else None,
-        },
-        "tooltip": [
-            {"field": "segment", "type": "nominal", "title": segment_title},
-            {"field": "period", "type": "nominal", "title": "Period"},
-            {"field": "label", "type": "nominal", "title": capitalised(measure)},
-        ],
+    y = {
+        "field": "value",
+        "type": "quantitative",
+        "title": capitalised(measure),
+        "axis": {"tickCount": 5, "domain": False, "ticks": False},
     }
+    color = {
+        "field": "segment",
+        "type": "nominal",
+        "title": segment_title,
+        "scale": {"domain": names, "range": colours},
+        "legend": {"orient": "top"} if len(names) > 1 and not named else None,
+    }
+    spec["encoding"] = {"x": x, "y": y}
+    spec["layer"] = [
+        {
+            "mark": {
+                "type": "line",
+                "strokeWidth": 2,
+                "strokeCap": "round",
+                "strokeJoin": "round",
+                "invalid": "break-paths-show-path-domains",
+                "point": {
+                    "size": 64,
+                    "filled": True,
+                    "stroke": "#ffffff",
+                    "strokeWidth": 1,
+                },
+            },
+            "encoding": {"color": color},
+        },
+        {
+            # A wider, unseen target: a point is too small to hit.
+            "mark": {"type": "point", "filled": True, "size": 600, "opacity": 0},
+            "encoding": {
+                "tooltip": [
+                    {"field": "segment", "type": "nominal", "title": segment_title},
+                    {"field": "period", "type": "nominal", "title": "Period"},
+                    {
+                        "field": "label",
+                        "type": "nominal",
+                        "title": capitalised(measure),
+                    },
+                ],
+            },
+        },
+    ]
+    if named:
+        # Room for the names beyond the last period.
+        spec["padding"] = {"left": 5, "top": 5, "bottom": 5}
+        spec["padding"]["right"] = 14 + 7 * max(map(len, names))
+        x["scale"] = {"padding": 0.2}
+        last = {"field": "period", "equal": labels[-1]}
+        spec["layer"].append(
+            {
+                "transform": [{"filter": last}],
+                "mark": {"type": "text", "align": "left", "dx": 9, "color": INK},
+                "encoding": {"text": {"field": "segment"}},
+            }
+        )
     return ChartBlock(title=title, description=description, spec=spec)
 
 
@@ -205,11 +300,13 @@ def bar_chart(metrics: Sequence[Metric], facts: ReportFacts) -> ChartBlock | Non
         f"{label(first.segment)} ({metric_text(first)}) to "
         f"{label(bars[-1].segment)} ({metric_text(bars[-1])})."
     )
+    focus = _focus(facts, first.evidence_ids, [m.segment for m in bars])
     values = [
         {
             "segment": label(m.segment),
             "value": float(_exact(m)),
             "label": metric_text(m),
+            "trace": {"kind": "metric", "id": m.id},
         }
         for m in bars
     ]
@@ -234,6 +331,20 @@ def bar_chart(metrics: Sequence[Metric], facts: ReportFacts) -> ChartBlock | Non
         {"field": "label", "type": "nominal", "title": capitalised(what)},
     ]
 
+    colour = {}
+    if focus:
+        colour = {
+            "color": {
+                "field": "segment",
+                "type": "nominal",
+                "scale": {
+                    "domain": [v["segment"] for v in values],
+                    "range": _colours([m.segment for m in bars], focus),
+                },
+                "legend": None,
+            }
+        }
+
     def tip(test: str, align: str, offset: int) -> dict[str, Any]:
         return {
             "transform": [{"filter": test}],
@@ -251,7 +362,7 @@ def bar_chart(metrics: Sequence[Metric], facts: ReportFacts) -> ChartBlock | Non
                 "cornerRadiusEnd": 4,
                 "color": PALETTE[0],
             },
-            "encoding": {"x": x, "y": y, "tooltip": tooltip},
+            "encoding": {"x": x, "y": y, "tooltip": tooltip, **colour},
         },
         tip("datum.value >= 0", "left", 6),
         tip("datum.value < 0", "right", -6),

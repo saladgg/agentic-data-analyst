@@ -1,0 +1,11 @@
+node_modules/
+.next/
+coverage/
+playwright-report/
+test-results/
+e2e/
+tests/
+.env*
+*.tsbuildinfo
+Dockerfile
+README.md

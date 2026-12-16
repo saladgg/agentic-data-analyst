@@ -10,12 +10,11 @@ help:
 	@echo "Available commands:"
 	@echo "  make venv_setup     Create .venv with a uv-managed Python 3.14"
 	@echo "  make install        Install runtime dependencies"
-	@echo "  make install-dev    Install dev dependencies (tests, lint, demo UI)"
+	@echo "  make install-dev    Install dev dependencies (tests, lint)"
 	@echo "  make install-test   Install runtime + test dependencies"
 	@echo "  make update         Upgrade locked dependency versions"
 	@echo "  make run_local      Run the API with auto-reload on :8000"
 	@echo "  make run_prod       Run the API without reload"
-	@echo "  make run_frontend   Run the Streamlit demo on :8501"
 	@echo "  make migrate        Upgrade the agent schema (AGENT_MIGRATION_DATABASE_URL)"
 	@echo "  make run_worker     Run the analysis-run worker (AGENT_ENABLED=true)"
 	@echo "  make format         Format code and apply lint fixes"
@@ -28,12 +27,17 @@ help:
 	@echo "  make eval           Golden questions against the real model (also OPENAI_API_KEY)"
 	@echo "  make eval-agent-replay  Agent cases with recorded plans and SQL (Postgres)"
 	@echo "  make eval-agent     Agent cases against the real model"
+	@echo "  make web-install    Install the web app's dependencies (Node 24+, pnpm)"
+	@echo "  make web-dev        Run the web app on :3000 against the local API"
+	@echo "  make web-types      Regenerate the web app's API types after an API change"
+	@echo "  make web-check      Everything CI checks in web/: format, types, lint, tests, build"
+	@echo "  make web-e2e        Browser tests against the real API (Docker)"
 	@echo "  make hooks-install  Install pre-commit + pre-push hooks (once per clone)"
 	@echo "  make hooks-run      Run every hook (both stages) on all files"
 	@echo "  make test-postgres  Integration tests + eval replay on a throwaway Postgres (Docker)"
 	@echo "  make wheel-smoke    Build the wheel and import it from a clean venv"
-	@echo "  make docker-build   Build Docker image"
-	@echo "  make docker-up      Run api + postgres + redis (image as built)"
+	@echo "  make docker-build   Build the API and web images"
+	@echo "  make docker-up      Run web + api + worker + postgres + redis (images as built)"
 	@echo "  make docker-up-dev  Same, with the source mounted and auto-reload"
 	@echo "  make docker-down    Stop the stack and delete its volumes"
 	@echo "  make build          Build the wheel and sdist into dist/"
@@ -75,7 +79,7 @@ update:
 
 SOURCE = ai_bi_analytics
 # Everything ruff formats and lints (mypy's file list is in pyproject.toml).
-LINT_PATHS = ai_bi_analytics tests frontend example evals
+LINT_PATHS = ai_bi_analytics tests example evals scripts web/e2e
 
 .PHONY: api-key
 api-key:
@@ -176,12 +180,30 @@ run_worker:
 	uv run python -m ai_bi_analytics.agent.worker
 
 # ----------------------------------------------------------
-# Run Frontend
+# Web app (web/README.md)
 # ----------------------------------------------------------
 
-.PHONY: run_frontend
-run_frontend:
-	uv run --group frontend streamlit run frontend/streamlit_app.py
+.PHONY: web-install web-dev web-types web-check web-audit web-e2e
+web-install:
+	cd web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium
+
+# Without sign-in. The key is the one the local API was given.
+web-dev:
+	@test -n "$(API_KEY)" || (echo "usage: make web-dev API_KEY=<a key the API accepts>" && exit 2)
+	cd web && ENV=development API_KEY="$(API_KEY)" pnpm dev
+
+web-types:
+	uv run python scripts/export_openapi.py
+	cd web && pnpm types
+
+web-check:
+	cd web && pnpm check
+
+web-audit:
+	cd web && pnpm audit
+
+web-e2e:
+	scripts/web-e2e.sh $(ARGS)
 
 # ----------------------------------------------------------
 # Docker
@@ -190,6 +212,7 @@ run_frontend:
 .PHONY: docker-build
 docker-build:
 	docker build -t ai-bi-backend .
+	docker build -t ai-bi-web web
 
 .PHONY: docker-up
 docker-up:
@@ -223,9 +246,10 @@ build:
 
 .PHONY: clean
 clean:
-	# Caches and build output; never touches .venv or .env.
-	find . -path ./.venv -prune -o -type d \( -name "__pycache__" -o -name ".pytest_cache" \
+	# Caches and build output; never touches .venv, node_modules or .env.
+	find . \( -path ./.venv -o -path ./web/node_modules \) -prune -o -type d \( -name "__pycache__" -o -name ".pytest_cache" \
 		-o -name ".ruff_cache" -o -name ".mypy_cache" -o -name "htmlcov" \
 		-o -name "*.egg-info" \) -exec rm -rf {} +
-	find . -path ./.venv -prune -o -type f -name "*.py[co]" -delete
+	find . \( -path ./.venv -o -path ./web/node_modules \) -prune -o -type f -name "*.py[co]" -delete
 	rm -rf .coverage coverage.xml dist build test.db eval-report.json eval-agent-report.json
+	rm -rf web/.next web/coverage web/playwright-report web/test-results

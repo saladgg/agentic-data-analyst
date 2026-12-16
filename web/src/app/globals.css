@@ -1,0 +1,104 @@
+@import "tailwindcss";
+@import "@fontsource-variable/schibsted-grotesk";
+@import "@fontsource-variable/literata";
+@import "@fontsource-variable/spline-sans-mono";
+
+/* One idea: figures you can trace carry the auditor's plum. It is outside
+   the chart palette, so it never reads as data. */
+:root {
+  color-scheme: light dark;
+  --page: #ffffff;
+  --mist: #f2f4f7;
+  --line: #d5d9e2;
+  --edge: #838a9c; /* control borders: 3:1 on the page */
+  --ink: #1b1d29;
+  --muted: #5b6072;
+  --plum: #8a1f5f;
+  --plum-tint: #f8e8f1;
+  --on-plum: #ffffff;
+  --bad: #b3261e;
+  --good: #1c6b3c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #17181f;
+    --mist: #21232d;
+    --line: #363a49;
+    --edge: #7d8398;
+    --ink: #ecedf3;
+    --muted: #a7acbd;
+    --plum: #f094c6;
+    --plum-tint: #3a2233;
+    --on-plum: #2a0c1d;
+    --bad: #ff9c92;
+    --good: #7fd6a0;
+  }
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-mist: var(--mist);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-plum: var(--plum);
+  --color-plum-tint: var(--plum-tint);
+  --color-on-plum: var(--on-plum);
+  --color-bad: var(--bad);
+  --color-good: var(--good);
+  --font-sans: "Schibsted Grotesk Variable", sans-serif;
+  --font-read: "Literata Variable", serif;
+  --font-mono: "Spline Sans Mono Variable", monospace;
+}
+
+@layer base {
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 3px solid var(--plum);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .field {
+    @apply w-full rounded-md border border-edge bg-page px-3 py-2 text-ink placeholder:text-muted;
+  }
+  .button {
+    @apply inline-flex min-h-11 items-center justify-center rounded-md border border-edge px-4 font-medium text-ink hover:bg-mist disabled:opacity-60;
+  }
+  .button-main {
+    @apply border-plum bg-plum text-on-plum hover:bg-plum hover:opacity-90;
+  }
+  .link {
+    @apply text-plum underline decoration-1 underline-offset-4 hover:decoration-2;
+  }
+  .segment {
+    @apply relative flex min-h-11 cursor-pointer items-center px-4 font-medium text-muted hover:text-ink has-checked:bg-plum-tint has-checked:text-plum has-focus-visible:outline-3 has-focus-visible:outline-plum forced-colors:has-checked:underline;
+  }
+  /* Vega draws these: only marks that stand for a value. */
+  .pickable .role-mark:is(.mark-rect, .mark-symbol) path {
+    cursor: pointer;
+  }
+  .traced {
+    @apply inline-block min-w-6 cursor-pointer rounded-sm px-0.5 py-0.5 text-center font-semibold text-plum underline decoration-dotted decoration-2 underline-offset-4 hover:bg-plum-tint;
+  }
+  .traced[aria-pressed="true"] {
+    @apply bg-plum text-on-plum no-underline forced-colors:outline-2;
+  }
+}

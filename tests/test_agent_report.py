@@ -25,7 +25,7 @@ from ai_bi_analytics.agent.models import (
 )
 from ai_bi_analytics.agent.report import build as build_module
 from ai_bi_analytics.agent.report.build import build_report, for_profile
-from ai_bi_analytics.agent.report.charts import MAX_BARS, PALETTE
+from ai_bi_analytics.agent.report.charts import CONTEXT, MAX_BARS, PALETTE
 from ai_bi_analytics.agent.report.checks import (
     Vocabulary,
     check_complete,
@@ -499,7 +499,7 @@ def test_a_series_without_segments(settings):
 
     assert [c.name for c in blocks(report, "table")[0].columns] == ["Month", "Revenue"]
     (chart,) = blocks(report, "chart")
-    assert chart.spec["encoding"]["color"]["legend"] is None
+    assert colours(chart)["legend"] is None
     assert chart.description.startswith("Line chart of revenue from Jul 2025 to Aug")
 
 
@@ -574,6 +574,10 @@ def test_a_change_that_could_not_be_computed_has_a_plain_title(settings):
 # ---------------------------------------------------------------------------
 
 
+def colours(chart):
+    return chart.spec["layer"][0]["encoding"]["color"]
+
+
 def test_the_line_chart(declines):
     line, bars = blocks(template(declines), "chart")
 
@@ -581,10 +585,12 @@ def test_the_line_chart(declines):
     assert spec["title"] == "Revenue by month"
     encoding = spec["encoding"]
     assert (encoding["x"]["title"], encoding["y"]["title"]) == ("Month", "Revenue")
-    names = encoding["color"]["scale"]["domain"]
+    names = colours(line)["scale"]["domain"]
     assert names == sorted(names)
-    assert encoding["color"]["scale"]["range"] == list(PALETTE[: len(names)])
-    assert encoding["color"]["legend"] == {"orient": "top"}
+    # Only the country the finding is about stands out.
+    assert colours(line)["scale"]["range"] == [
+        PALETTE[0] if name == "Uganda" else CONTEXT for name in names
+    ]
     # Every month is there; the ones without data are gaps.
     uganda = [v for v in spec["data"]["values"] if v["segment"] == "Uganda"]
     assert [v["value"] for v in uganda] == [10, None, None, None, None, 1]
@@ -593,7 +599,23 @@ def test_the_line_chart(declines):
 
     assert bars.spec["title"] == "Change in revenue, Jul 2025 to Dec 2025"
     values = bars.spec["data"]["values"]
-    assert values[-1] == {"segment": "Uganda", "value": -90, "label": "-90%"}
+    (shown,) = [
+        m
+        for m in declines.metrics.values()
+        if (m.op, m.name, m.segment) == ("period_change", "pct_change", "Uganda")
+    ]
+    assert values[-1] == {
+        "segment": "Uganda",
+        "value": -90,
+        "label": "-90%",
+        "trace": {"kind": "metric", "id": shown.id},
+    }
+    # In the same colour as in the line chart.
+    scale = colours(bars)["scale"]
+    assert dict(zip(scale["domain"], scale["range"], strict=True)) == {
+        v["segment"]: PALETTE[0] if v["segment"] == "Uganda" else CONTEXT
+        for v in values
+    }
     title = bars.spec["layer"][0]["encoding"]["x"]["title"]
     assert title == "Percentage change in revenue, %"
 
@@ -605,10 +627,55 @@ def test_past_eight_series_only_the_findings_segments(settings):
 
     line = blocks(template(facts), "chart")[0]
 
-    assert line.spec["encoding"]["color"]["scale"]["domain"] == ["c08"]
+    assert colours(line)["scale"]["domain"] == ["c08"]
+    assert colours(line)["scale"]["range"] == [PALETTE[0]]
     assert line.title.endswith("(country names in the findings only)")
     without = facts_of(settings, result(monthly(**many)))
     assert blocks(template(without), "chart") == []
+
+
+def test_every_point_of_a_chart_can_be_traced(settings):
+    rows = monthly(a={"07": 5, "08": 7, "12": 1}, b={"07": 5, "08": 5, "12": 9})
+    facts = facts_of(settings, result(rows), CHANGE)
+
+    line, bars = blocks(template(facts), "chart")
+
+    traces = {
+        (v["segment"], v["period"]): v["trace"] for v in line.spec["data"]["values"]
+    }
+    metric = facts.metrics[traces["a", "Dec 2025"]["id"]]
+    assert (metric.name, metric.segment, metric.period) == ("value", "a", "2025-12")
+    # August is in no figure: the result it was read from.
+    (evidence,) = facts.evidence
+    assert traces["a", "Aug 2025"] == {"kind": "evidence", "id": evidence.id}
+    assert all(v["trace"]["id"] in facts.metrics for v in bars.spec["data"]["values"])
+
+
+def test_nothing_is_grey_when_the_findings_name_every_segment(settings):
+    rows = monthly(a={"07": 5, "12": 1}, b={"07": 5, "12": 9})
+
+    line, bars = blocks(template(facts_of(settings, result(rows), CHANGE)), "chart")
+
+    assert colours(line)["scale"]["range"] == list(PALETTE[:2])
+    assert "color" not in bars.spec["layer"][0]["encoding"]
+
+
+@pytest.mark.parametrize(
+    "december, named",
+    [
+        ({"a": 1, "b": 9}, True),
+        ({"a": 8, "b": 8.5}, False),  # too close
+        ({"a": 1, "b": None}, False),  # one ends earlier
+        ({"a": 1, "a name that is far too long": 9}, False),
+    ],
+)
+def test_lines_are_named_at_their_ends_when_there_is_room(settings, december, named):
+    rows = monthly(**{name: {"07": 5, "12": v} for name, v in december.items()})
+
+    line = blocks(template(facts_of(settings, result(rows))), "chart")[0]
+
+    assert (colours(line)["legend"] is None) is named
+    assert (line.spec["layer"][-1]["mark"]["type"] == "text") is named
 
 
 def test_too_many_points_for_a_chart(settings):

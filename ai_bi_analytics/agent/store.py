@@ -56,6 +56,7 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -562,6 +563,40 @@ class RunStore:
             .order_by(table.c.position)
         ).mappings()
         return [_finding(row) for row in rows]
+
+    def headlines(
+        self, client_id: str, run_ids: Sequence[str]
+    ) -> dict[str, tuple[Finding, list[Metric]]]:
+        """
+        The first finding of each of these runs, with its metrics; a run
+        that found nothing, or isn't the client's, is left out.
+        """
+        findings, metrics = self.tables.findings, self.tables.metrics
+        first: dict[str, Finding] = {}
+        with self.engine.connect() as conn:
+            for row in conn.execute(
+                select(findings)
+                .where(
+                    findings.c.run_id.in_(run_ids),
+                    findings.c.client_id == client_id,
+                    findings.c.kind != FindingKind.LIMITATION.value,
+                )
+                .order_by(findings.c.run_id, findings.c.position)
+            ).mappings():
+                first.setdefault(row["run_id"], _finding(row))
+            wanted = [(f.run_id, m) for f in first.values() for m in f.metric_ids]
+            found = {
+                (row["run_id"], row["id"]): _metric(row)
+                for row in conn.execute(
+                    select(metrics).where(
+                        tuple_(metrics.c.run_id, metrics.c.id).in_(wanted)
+                    )
+                ).mappings()
+            }
+        return {
+            run_id: (finding, [found[run_id, m] for m in finding.metric_ids])
+            for run_id, finding in first.items()
+        }
 
     def get_report(self, client_id: str, run_id: str, profile: Profile) -> Report:
         """

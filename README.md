@@ -159,8 +159,8 @@ Point `OTEL_EXPORTER_OTLP_ENDPOINT` at an OpenTelemetry Collector (or any OTLP b
 ### API-key auth
 Each client sends its own key in the `x-api-key` header. The server stores only SHA-256 hashes (`API_KEYS=client_id:hash,...`), compares in constant time against every entry, and identifies the caller for rate limiting and logs. To rotate a key, list the new entry next to the old one, then remove the old. Missing or unknown keys get `401`. Generate a key with `make api-key CLIENT=<id>`. See [`core/security.py`](ai_bi_analytics/core/security.py). Suitable for internal and service-to-service use; swap in OAuth/JWT for end-user auth.
 
-### Streamlit frontend (demo)
-A minimal Streamlit UI ships under [`frontend/`](frontend/) for exploring the API without writing curl commands. **Demo only** — see [frontend/README.md](frontend/README.md) for limitations.
+### Web app
+[`web/`](web/README.md) is a Next.js app for asking questions and running investigations. It shows live progress, and any figure in a report can be followed back to its exact value, query and rows. The API key stays on the app's server, and outside development the app needs sign-in with an OpenID Connect provider.
 
 ---
 
@@ -174,7 +174,7 @@ A minimal Streamlit UI ships under [`frontend/`](frontend/) for exploring the AP
 | Cache & rate limiting  | Redis 8 (Lua-scripted sliding window)                |
 | LLM provider           | OpenAI (abstracted behind `services/llm_client.py`)  |
 | Observability          | OpenTelemetry (OTLP traces + metrics), JSON logs     |
-| Frontend (demo)        | Streamlit + pandas + Plotly                          |
+| Web app                | Next.js, TypeScript, Tailwind CSS, Vega-Lite         |
 | Containerization       | Docker + docker-compose                              |
 | Python tooling         | uv, ruff, mypy, pytest, fakeredis                    |
 | Release automation     | python-semantic-release (Conventional Commits)       |
@@ -225,7 +225,7 @@ ai-bi-analytics/
 │   └── main.py                   # FastAPI app factory
 │
 ├── evals/                        # Evaluation harness: golden questions, scoring
-├── frontend/                     # Streamlit demo UI
+├── web/                          # Web app (Next.js), its tests and image
 ├── example/
 │   ├── readonly_role.sql         # Least-privilege role the API connects as
 │   ├── audit_role.sql            # Audit schema + INSERT-only writer role
@@ -241,7 +241,7 @@ ai-bi-analytics/
 │
 ├── Dockerfile
 ├── .dockerignore                 # Keeps .env, .venv, .git out of images
-├── docker-compose.yml            # api + postgres + redis
+├── docker-compose.yml            # web + api + worker + postgres + redis
 ├── Makefile                      # uv-based developer commands
 ├── pyproject.toml
 ├── uv.lock                       # Pinned dependency set (Docker uses --frozen)
@@ -260,6 +260,7 @@ ai-bi-analytics/
 - [`uv`](https://github.com/astral-sh/uv) for environment management
 - Docker + Docker Compose (for the easy path)
 - An OpenAI API key
+- Node 24+ and pnpm, only to work on the web app
 
 ### 1. Configure environment
 
@@ -274,7 +275,7 @@ cp .env.example .env
 
 ### Option A — Docker (recommended)
 
-Brings up `api`, `postgres`, and `redis` in one command.
+Brings up the web app, the API with its worker, Postgres and Redis in one command. The web app is on http://localhost:3000; investigations need `AGENT_ENABLED=true` in `.env`.
 
 ```bash
 make docker-build
@@ -290,10 +291,11 @@ The stack is self-contained:
 
 - The API reaches Postgres (as the read-only role) and Redis by service name, so `.env` only needs your API keys and LLM settings.
 - Every port is bound to `127.0.0.1`.
+- The web app uses `API_KEY`, or `WEB_API_KEY` if you only set `API_KEYS`.
 - Redis requires a password (`REDIS_PASSWORD`, default `redis_dev_pwd`).
 - The API starts only once Postgres and Redis report healthy.
 
-The image runs as an unprivileged user (uid 10001), from a digest-pinned base, without the Streamlit demo's dependencies.
+The image runs as an unprivileged user (uid 10001), from a digest-pinned base.
 
 The dockerized Postgres listens on host port **5433** (mapped to container 5432). On first start with an empty volume it creates the read-only `ai_bi_readonly` role the API should use. If your `postgres_data` volume predates that, see [example/README.md](example/README.md#which-script-do-i-need) for the one-line fix.
 
@@ -314,10 +316,11 @@ python example/db_user_setup.py
 
 make run_local        # uvicorn with --reload on :8000
 
-# Optional — seed sample data (owner role) and launch the demo UI
+# Optional — seed sample data (owner role) and launch the web app
 SEED_DATABASE_URL=postgresql+psycopg2://ai_bi_owner:owner_pwd@localhost:5432/ai_bi_db \
   python example/gen_test_table_data.py
-make run_frontend     # Streamlit on :8501
+make web-install
+make web-dev API_KEY=<your API_KEY>   # on :3000
 ```
 
 Run `make help` for the full target list.
@@ -348,7 +351,7 @@ Settings load from the environment (or `.env`) via [`core/config.py`](ai_bi_anal
 | `CACHE_TTL_SECONDS` | `300` | Response cache lifetime; `0` disables caching |
 | `SCHEMA_CACHE_TTL_SECONDS` | `300` | How long the introspected query scope is reused per process; `0` reads it every request |
 | `SCHEMA_SAMPLE_VALUES` | `10` | Text columns with at most this many distinct values have them listed in the prompt; `0` disables. The values go to the LLM provider |
-| `SEMANTIC_CONTEXT_FILE` | — | TOML glossary and example queries for the SQL prompt (format: [`evals/context.toml`](evals/context.toml)) |
+| `SEMANTIC_CONTEXT_FILE` | — | TOML glossary and example queries for the SQL prompt; the web app offers the example questions (format: [`evals/context.toml`](evals/context.toml)) |
 | `SELF_CORRECTION_ATTEMPTS` | `1` | Retries after the guard or the database rejects generated SQL, with the error fed back; `0` disables |
 | `MAX_QUERY_COST` / `MAX_QUERY_ROWS_ESTIMATE` | `0` / `0` | EXPLAIN cost gate (Postgres): refuse queries whose planner estimate is over these; `0` disables a cap |
 | `CURSOR_SECRET` / `CURSOR_TTL_SECONDS` | random per process / `900` | Signs pagination cursors. Set it (32+ chars, the same on every replica) or cursors only work on the replica that issued them |
@@ -442,6 +445,8 @@ x-api-key: <your key>
 
 The page response has the same shape, with its own `next_cursor` (`null` on the last page). Cursors expire after `CURSOR_TTL_SECONDS` and only work for the client they were issued to.
 
+`GET /api/v1/catalogue` lists what the calling client may ask about: its tables and columns with their comments, and the example questions from `SEMANTIC_CONTEXT_FILE` that its access covers.
+
 `sql` is the guard's canonical form of the generated query, which is exactly what was executed. `assumptions` lists how the model read anything ambiguous in the question (empty when nothing was). Results are capped at `MAX_RESULT_ROWS`: a query without a smaller `LIMIT` gets `LIMIT MAX_RESULT_ROWS + 1`, and `truncated: true` means more rows existed than were returned.
 
 Every error returns `{"detail", "code", "request_id"}` (validation errors add a per-field `errors` list): `422` for a rejected, failed or too expensive query, an invalid question or an invalid cursor, `401` without a valid key, `413` for an oversized body, `429` when the rate limit (`rate_limited`) or a daily token budget (`budget_exceeded`, with `Retry-After`) is reached, `502` if the LLM is unavailable, `503` if Postgres or Redis is unavailable, and `504` if a query timed out. Every response carries an `X-Request-ID` header (one you send is reused if it's safe), and the same id appears in the server logs.
@@ -455,7 +460,7 @@ Interactive docs are served at `/docs` (Swagger) and `/redoc` in development (or
 ## Development workflow
 
 ```bash
-make format        # ruff format + ruff --fix (package, tests, frontend, example)
+make format        # ruff format + ruff --fix (package, tests, example, evals, scripts)
 make format-check  # the same, check-only (what CI runs)
 make lint          # ruff check (incl. bandit-style S rules) + mypy
 make test          # pytest; fails below 100% line + branch coverage
@@ -464,6 +469,9 @@ make check         # everything CI's test job runs: format-check, lint, audit, t
 make eval-replay   # golden questions with recorded answers (EVAL_DATABASE_URL)
 make eval          # golden questions against the real model
 make api-key CLIENT=<id>   # generate a client key and its API_KEYS entry
+make web-check     # the web app: format, types, lint, tests, build
+make web-e2e       # the web app in a browser, against the real API (Docker)
+make web-types     # after an API change: regenerate the web app's types
 make clean         # wipe caches (.pytest_cache, .ruff_cache, .mypy_cache, ...)
 ```
 
@@ -477,8 +485,8 @@ make hooks-run       # run every hook against all files
 Hooks catch locally what CI would fail on ([`.pre-commit-config.yaml`](.pre-commit-config.yaml)):
 
 - **On commit** (changed files, a few seconds): file hygiene, private-key detection, gitleaks, actionlint for workflows, and ruff format, ruff lint and mypy from the project venv (so they can't drift from CI's versions).
-- **On push** (under a minute): the full test suite with the 100% coverage gate, run with `SKIP_DOTENV=1` and CI's environment so your local `.env` can't make the result differ; `make test-postgres`, which runs the role scripts, the integration suite (no skips allowed) and both eval replays (golden questions, agent cases) on a throwaway `postgres:18` (Docker; skipped with a note without it); `make wheel-smoke`; and `make audit` when `uv.lock` or `pyproject.toml` changed.
-- Only CI's Docker image build and Trivy scan have no local hook. Since CI runs only on PRs, install the hooks so a failure shows up before you push.
+- **On push** (under a minute): the full test suite with the 100% coverage gate, run with `SKIP_DOTENV=1` and CI's environment so your local `.env` can't make the result differ; `make test-postgres`, which runs the role scripts, the integration suite (no skips allowed) and both eval replays (golden questions, agent cases) on a throwaway `postgres:18` (Docker; skipped with a note without it); `make wheel-smoke`; `make audit` when `uv.lock` or `pyproject.toml` changed; and `make web-check` when `web/` changed.
+- CI's image builds, Trivy scans and browser tests have no local hook. Since CI runs only on PRs, install the hooks so a failure shows up before you push.
 
 To bypass the hooks in an emergency, use `git commit --no-verify` or `git push --no-verify`. CI still runs everything.
 

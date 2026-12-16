@@ -88,7 +88,7 @@ Read <time> UTC from the database. Rows: 18. Evidence id: <id-1>.
 ---
 
 - Run <id-2>, as of 2025-12-31.
-- Generated <time> UTC; profile analyst, report version 1.
+- Generated <time> UTC; profile analyst, report version 2.
 - Data read <time> UTC.
 - Text from fixed phrases; no language model wrote any of it.
 - Planned by gpt-4o-mini; SQL by gpt-4o-mini.

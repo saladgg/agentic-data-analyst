@@ -57,21 +57,10 @@ test = [
 ]
 dev = [
   { include-group = "test" },
-  # The Streamlit demo's deps, so lint/mypy (and the demo) work in dev.
-  { include-group = "frontend" },
   "ruff>=0.15.1",
   "mypy>=1.19.1",
   "pre-commit>=4.5.0",
   "pip-audit~=2.10",
-]
-# Streamlit demo UI (frontend/). Not in the API image: `uv sync` installs
-# only the default `dev` group, and the Dockerfile's --no-dev drops that.
-frontend = [
-    "pandas==2.3.3",
-    "plotly==6.6.0",
-    "python-dotenv>=1.2.1",
-    "requests>=2.32",
-    "streamlit>=1.55.0",
 ]
 
 [project.urls]
@@ -92,9 +81,10 @@ ai_bi_analytics = ["core/lua/*.lua", "agent/migrations/script.py.mako", "agent/r
 include = [
     "ai_bi_analytics/**/*.py",
     "tests/**/*.py",
-    "frontend/**/*.py",
     "example/**/*.py",
     "evals/**/*.py",
+    "scripts/**/*.py",
+    "web/e2e/**/*.py",
 ]
 src = ["ai_bi_analytics"]
 
@@ -120,9 +110,7 @@ line-ending = "auto"
 [tool.mypy]
 plugins = "pydantic.mypy"
 python_version = "3.14"
-files = ["ai_bi_analytics", "tests", "frontend", "example", "evals"]
-# The Streamlit app imports its siblings as top-level modules.
-mypy_path = ["frontend"]
+files = ["ai_bi_analytics", "tests", "example", "evals", "scripts", "web/e2e"]
 explicit_package_bases = true
 disable_error_code = [
   "var-annotated", "import-untyped",

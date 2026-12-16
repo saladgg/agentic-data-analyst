@@ -157,7 +157,7 @@ def test_evidence_lists_provenance_and_serves_rows(agent_client, fake_llm):
     assert detail == {**item, "rows": []}
 
 
-def test_findings_and_metrics(agent_client, fake_llm):
+def share_run(agent_client, fake_llm) -> str:
     fake_llm.sql = (
         "SELECT 'Kenya' AS country, 3 AS revenue "
         "FROM (SELECT COUNT(*) AS n FROM products) AS one "
@@ -173,8 +173,11 @@ def test_findings_and_metrics(agent_client, fake_llm):
             period={"from": "2025-01-01", "to": "2025-12-31"},
         )
     ]
+    return agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
 
-    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+def test_findings_and_metrics(agent_client, fake_llm):
+    run_id = share_run(agent_client, fake_llm)
 
     assert agent_client.get(f"{RUNS}/{run_id}").json()["status"] == "completed"
     plan = agent_client.get(f"{RUNS}/{run_id}/plan").json()["current"]
@@ -300,6 +303,20 @@ def test_list_runs(agent_client, agent_settings):
     assert [r["id"] for r in everything] == [second, first]
     assert [r["id"] for r in queued] == [second]
     assert agent_client.get(RUNS, params={"limit": 0}).status_code == 422
+
+
+def test_the_list_says_what_each_run_found(agent_client, fake_llm):
+    found = share_run(agent_client, fake_llm)
+    fake_llm.sql = "SELECT name FROM products"
+    nothing = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    listed = agent_client.get(RUNS).json()["runs"]
+
+    words = "Kenya made up 75% of revenue of all 2 segments returned."
+    assert {r["id"]: r["headline"] for r in listed} == {found: words, nothing: None}
+    report = agent_client.get(f"{RUNS}/{found}/report").json()
+    (finding,) = report["sections"][2]["blocks"]
+    assert "".join(s["text"] for s in finding["statement"]).startswith(words)
 
 
 @pytest.mark.parametrize(

@@ -253,7 +253,7 @@ it: it writes placeholders, and code fills them in.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
 | State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings` and `reports` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
 | Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
@@ -274,6 +274,53 @@ it: it writes placeholders, and code fills them in.
 The decisions below (D-1 to D-13) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match
 the design doc.
+
+## Web app
+
+`web/` is a Next.js app with two screens: Ask (`/query`) and Investigate
+(runs). Its server does three things and nothing else:
+
+- **Forwards** (`src/server/forward.ts`). The browser calls
+  `/api/v1/...` on the app; the server checks the session, the route
+  against a fixed list, and the `Origin` of anything but a `GET`, then
+  adds `x-api-key`. Responses keep the API's status, error body and
+  request id, and only a few of its headers.
+- **Signs people in** (`src/server/oidc.ts`, `session.ts`) with an OpenID
+  Connect provider: authorization code with PKCE, then an encrypted,
+  `HttpOnly` cookie with the person's name in it. Outside
+  `ENV=development` it refuses to start without this.
+- **Sends pages** under a strict Content-Security-Policy (`src/proxy.ts`):
+  scripts by nonce, no `eval`, no inline styles, nothing from elsewhere.
+  Charts compile the stored Vega-Lite specs and run them on Vega's
+  expression interpreter, which is what makes the policy possible.
+
+Report text is only ever rendered as text: React components per block
+type, with `dangerouslySetInnerHTML` forbidden by lint. Types come from
+`web/openapi.json`, an export of the API's schema; a Python test fails
+when the export is stale, and `make web-check` when the types are.
+
+A report's order on the page is the app's (`src/lib/report.ts`): the
+answer, its chart and what follows from it come first, and how it was
+worked out is folded. The words, numbers and charts are the API's. Each
+value in a chart names the metric or query result it shows (`trace`), so
+a click on it opens the same panel as a click on a figure. Charts in
+reports stored before report version 2 have no `trace` and only show
+tooltips.
+
+Limits to know about:
+
+- **Answers on the Ask page live in the browser's memory** (the last 20).
+  They survive a visit to another page, not a reload: results aren't
+  written to the browser's storage, which would outlast a sign-out.
+- **All users are one API client.** They share its rate limit (5 requests
+  a minute by default: raise `RATE_LIMIT_REQUESTS`), its token budget, its
+  active-run limit and its list of runs. Per-user identity is separate,
+  later work.
+- **The provider decides who may use the app.** Restrict the OIDC client
+  there; the app accepts anyone who completes sign-in.
+- **A session can't be revoked** before it expires (`SESSION_HOURS`, 8 by
+  default), as there is no session store. Changing `SESSION_SECRET` ends
+  them all.
 
 ## Decision: our own plan-and-execute runner, not a framework (D-1)
 
@@ -464,6 +511,7 @@ components and of people who know it. The cost is a second toolchain (Node)
 in CI and a second image. FastAPI remains the only backend: the app's
 server forwards requests and holds sessions, with no business logic.
 
-**Status.** Planned (Phase 4b). Streamlit stays until the app has parity.
+**Status.** Done (Phase 4b); Streamlit is removed. How it works:
+[Web app](#web-app).
 
 **Revisit when** the API gets per-user tokens that a browser may hold.

@@ -147,8 +147,18 @@ class RunResponse(BaseModel):
         )
 
 
+class RunListItem(RunResponse):
+    headline: str | None = Field(
+        default=None,
+        description=(
+            "The run's first finding in one sentence, the same words as in its "
+            "report; null until it completes, and when it found nothing."
+        ),
+    )
+
+
 class RunListResponse(BaseModel):
-    runs: list[RunResponse]
+    runs: list[RunListItem]
 
 
 class StepOut(BaseModel):

@@ -1,0 +1,14 @@
+# Example questions for the browser tests; evals/replay.toml has an answer
+# recorded for each.
+
+[[examples]]
+question = "What is total revenue by country?"
+sql = "SELECT c.country, SUM(oi.quantity * oi.unit_price) AS revenue FROM customers c JOIN orders o ON o.customer_id = c.id JOIN order_items oi ON oi.order_id = o.id WHERE o.status = 'completed' GROUP BY c.country"
+
+[[examples]]
+question = "How many orders are there in each status?"
+sql = "SELECT status, COUNT(*) AS orders FROM orders GROUP BY status"
+
+[[examples]]
+question = "How many customers do we have?"
+sql = "SELECT COUNT(*) AS customers FROM customers"
