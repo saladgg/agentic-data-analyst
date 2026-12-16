@@ -1,6 +1,47 @@
 # CHANGELOG
 
 
+## v1.7.0 (2026-12-16)
+
+### Features
+
+- **agent**: Exact metrics and evidence-backed reports (agentic data analyst phases 3–4)
+  ([#23](https://github.com/saladgg/ai-bi-analytics/pull/23),
+  [`2f6edff`](https://github.com/saladgg/ai-bi-analytics/commit/2f6edff53f5449323fe5983d162c7beed189d5ba))
+
+* feat(agent): exact metrics and validated findings (agentic data analyst phase 3)
+
+Code, not the model, now computes what a run's data shows, and checks it before the run can
+  complete.
+
+- Compute (CALC-1, CALC-2): a compute tool with a closed set of operations (total, share,
+  period_change, series_change, rank, summary_stats) in Decimal. Values that can't be computed are
+  typed as undefined. Truncated or unreadable input is refused and leads to a re-plan; missing and
+  partial periods are caveats, never interpolated. - Findings (VAL-1): assembled by code from the
+  metrics, each with its metrics and evidence. - Validation (VAL-2): every metric is recomputed from
+  the stored rows by an independent implementation; a mismatch ends the run as validation_failed.
+  One follow-up question when a period has no data. - Storage and API: insert-only agent.metrics and
+  agent.findings (migration 0003), GET /runs/{id}/metrics and /findings. - Evals (EVAL-2): five
+  cases scored on metric identity and value.
+
+* feat(agent): evidence-backed reports and the Investigate tab (agentic data analyst phase 4)
+
+A completed run now has a report in which every number comes from a stored metric. This is the first
+  milestone of the agent roadmap.
+
+- Report (RPT-1, RPT-2): stored as data in insert-only agent.reports (migration 0004), in the
+  transaction that completes the run. Tables and Vega-Lite charts come from evidence and metrics.
+  Profiles: analyst, and executive as a view of it. - Narrator (RPT-3, RPT-4): LLMClient.narrate
+  writes prose with placeholders that code fills in. Invented numbers, foreign ids, figures for the
+  wrong segment, uncited recommendations and dropped caveats are rejected; after one retry the
+  report uses fixed phrases and says so. - Rendering and API (RPT-5, RPT-6): deterministic Markdown
+  and autoescaped HTML with its own CSP and pinned scripts. GET and POST /runs/{id}/report. -
+  Validation also recomputes metrics that no finding cites, since the report's tables show them. -
+  Streamlit (UX-1): an Investigate tab with live step status, the report, evidence and downloads. -
+  Evals (EVAL-3): golden reports, misbehaving narrators, report coverage, and a rubric for human
+  review. - Backlog: Phase 4b and decision D-13, a Next.js web app that replaces Streamlit.
+
+
 ## v1.6.0 (2026-12-16)
 
 ### Features
