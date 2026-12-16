@@ -1,6 +1,31 @@
 # CHANGELOG
 
 
+## v1.8.0 (2026-12-16)
+
+### Features
+
+- **web**: A Next.js web app that replaces Streamlit (agentic data analyst phase 4b)
+  ([#24](https://github.com/saladgg/ai-bi-analytics/pull/24),
+  [`ca0f456`](https://github.com/saladgg/ai-bi-analytics/commit/ca0f4565b8744d4d6facd402decf3ed3426fe39d))
+
+Ask questions, run investigations, and follow any figure in a report back to its query and rows. The
+  API stays the only backend.
+
+- Server (WEB-2, WEB-3): the browser calls the app, which checks the session, route and origin and
+  adds the API key; the key never reaches the browser. Sign-in with OpenID Connect (code and PKCE),
+  required outside development. Strict CSP, without eval. - Ask (WEB-4, WEB-9): example questions
+  and the data there is to ask about, a list of answers with chart and table side by side, paging,
+  and a way on to an investigation. - Investigate (WEB-5, WEB-9): live steps with early figures, a
+  report that opens with the answer and its chart, and a panel that traces figures and chart marks
+  to their source. - API (WEB-10): GET /api/v1/catalogue lists what a client may query, and each run
+  in GET /api/v1/runs has its main finding as headline. - Reports (version 2): charts point at the
+  segment the findings name, and each value names its metric or query result. - Explanations are
+  asked for as plain text, without Markdown. - Delivery (WEB-7): web image, compose service, CI
+  jobs, Dependabot and hooks. Types are generated from the API's OpenAPI schema. - Streamlit, its
+  tests and its dependencies are removed (WEB-8).
+
+
 ## v1.7.0 (2026-12-16)
 
 ### Features
