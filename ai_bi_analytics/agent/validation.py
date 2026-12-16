@@ -8,7 +8,8 @@ the evidence it cites, with no model involved:
 - ``recompute``: each metric, computed again from the stored rows by a
   second, independent implementation (exact fractions instead of
   ``Decimal``, one metric at a time), comes out the same, and each ranking
-  has the same place.
+  has the same place. Metrics no finding cites are checked too: reports
+  show them in tables.
 - ``denominator``: every percentage names a non-zero denominator.
 - ``coverage``: the objective's period is there for every segment.
 - ``comparison_period``: compared periods lie inside the objective's.
@@ -246,6 +247,7 @@ def validate_findings(
     for finding in findings:
         if _check_evidence(state, finding):
             _check_numbers(state, finding)
+    _check_uncited(state)
     for position, finding in enumerate(findings):
         if finding.id in state.failed:
             continue
@@ -278,17 +280,40 @@ def _check_evidence(state: _Pass, finding: Finding) -> bool:
 
 def _check_numbers(state: _Pass, finding: Finding) -> None:
     for metric in state.metrics_of(finding):
-        reference = state.references[metric.evidence_ids[0]]
-        expected = reference.value(metric)
-        if not _agrees(metric, expected):
-            state.fail("recompute", finding, f"{metric.id} doesn't match its evidence")
-        elif metric.op == "rank" and metric.value is not None:
-            if not _rank_holds(state, metric, cast(Fraction, expected)):
-                state.fail("recompute", finding, f"{metric.id} has the wrong rank")
-        if metric.unit is Unit.PERCENT and metric.value is not None:
-            denominator = metric.denominator
-            if denominator is None or not denominator.value or not denominator.label:
-                state.fail("denominator", finding, f"{metric.id} has no denominator")
+        for check, problem in _number_problems(state, metric):
+            state.fail(check, finding, problem)
+
+
+def _check_uncited(state: _Pass) -> None:
+    """The metrics no finding cites; their evidence may be unknown too."""
+    cited = {i for f in state.findings for i in f.metric_ids}
+    reported = {e for f in state.findings for e in f.evidence_ids}
+    for metric in state.metrics.values():
+        evidence_id = metric.evidence_ids[0]
+        if metric.id in cited:
+            continue
+        if evidence_id in state.references:
+            for check, problem in _number_problems(state, metric):
+                state.problems[check].append(problem)
+        elif evidence_id not in reported:
+            reported.add(evidence_id)  # once is enough
+            state.problems["evidence"].append(f"{evidence_id} isn't this run's")
+
+
+def _number_problems(state: _Pass, metric: Metric) -> list[tuple[str, str]]:
+    """(check, problem) for everything wrong with one metric."""
+    problems = []
+    expected = state.references[metric.evidence_ids[0]].value(metric)
+    if not _agrees(metric, expected):
+        problems.append(("recompute", f"{metric.id} doesn't match its evidence"))
+    elif metric.op == "rank" and metric.value is not None:
+        if not _rank_holds(state, metric, cast(Fraction, expected)):
+            problems.append(("recompute", f"{metric.id} has the wrong rank"))
+    if metric.unit is Unit.PERCENT and metric.value is not None:
+        denominator = metric.denominator
+        if denominator is None or not denominator.value or not denominator.label:
+            problems.append(("denominator", f"{metric.id} has no denominator"))
+    return problems
 
 
 def _rank_holds(state: _Pass, metric: Metric, own: Fraction) -> bool:

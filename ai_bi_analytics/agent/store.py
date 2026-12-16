@@ -1,8 +1,8 @@
 """
 Run state (agent backlog RUN-2, RUN-3; decisions D-3, D-4, D-9).
 
-Runs, their plans, steps, evidence, metrics, findings and event history
-live in the ``agent`` schema, reached through a role that can't read
+Runs, their plans, steps, evidence, metrics, findings, reports and event
+history live in the ``agent`` schema, reached through a role that can't read
 business data or the audit log
 (``example/agent_role.sql``). The tables are created by the Alembic
 migrations in ``agent/migrations`` (``python -m ai_bi_analytics.agent.migrate``);
@@ -86,9 +86,11 @@ from ai_bi_analytics.agent.models import (
     check_transition,
 )
 from ai_bi_analytics.agent.models import Column as EvidenceColumn
+from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.core.errors import (
     EvidenceNotFoundError,
     IdempotencyConflictError,
+    ReportNotFoundError,
     RunNotCancellableError,
     RunNotFoundError,
     TooManyActiveRunsError,
@@ -112,6 +114,7 @@ class AgentTables:
     evidence: Table
     metrics: Table
     findings: Table
+    reports: Table
 
 
 def agent_tables(schema: str | None) -> AgentTables:
@@ -285,8 +288,25 @@ def agent_tables(schema: str | None) -> AgentTables:
             ["run_id"], [f"{prefix}runs.id"], name="findings_run_id_fkey"
         ),
     )
+    # The report as data (RPT-1), rendered on demand.
+    reports = Table(
+        "reports",
+        metadata,
+        Column("run_id", String(36), nullable=False),
+        Column("profile", String(16), nullable=False),
+        Column("report_version", Integer, nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("report", Json, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        PrimaryKeyConstraint(
+            "run_id", "profile", "report_version", name="reports_pkey"
+        ),
+        ForeignKeyConstraint(
+            ["run_id"], [f"{prefix}runs.id"], name="reports_run_id_fkey"
+        ),
+    )
     return AgentTables(
-        metadata, runs, steps, events, plans, evidence, metrics, findings
+        metadata, runs, steps, events, plans, evidence, metrics, findings, reports
     )
 
 
@@ -530,15 +550,82 @@ class RunStore:
             return self._metrics(conn, run_id, client_id)
 
     def list_findings(self, client_id: str, run_id: str) -> list[Finding]:
-        table = self.tables.findings
         with self.engine.connect() as conn:
             self._load(conn, run_id, client_id)
-            rows = conn.execute(
-                select(table)
-                .where(table.c.run_id == run_id, table.c.client_id == client_id)
-                .order_by(table.c.position)
-            ).mappings()
-            return [_finding(row) for row in rows]
+            return self._findings(conn, run_id, client_id)
+
+    def _findings(self, conn: Connection, run_id: str, client_id: str) -> list[Finding]:
+        table = self.tables.findings
+        rows = conn.execute(
+            select(table)
+            .where(table.c.run_id == run_id, table.c.client_id == client_id)
+            .order_by(table.c.position)
+        ).mappings()
+        return [_finding(row) for row in rows]
+
+    def get_report(self, client_id: str, run_id: str, profile: Profile) -> Report:
+        """
+        The run's newest report of this profile.
+
+        Raises:
+            RunNotFoundError: unknown run, or another client's.
+            ReportNotFoundError: the run has no such report.
+        """
+        table = self.tables.reports
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            stored = conn.execute(
+                select(table.c.report)
+                .where(
+                    table.c.run_id == run_id,
+                    table.c.client_id == client_id,
+                    table.c.profile == profile.value,
+                )
+                .order_by(table.c.report_version.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        if stored is None:
+            raise ReportNotFoundError()
+        return Report.model_validate(stored)
+
+    def add_report(self, client_id: str, report: Report) -> tuple[Report, bool]:
+        """
+        Stores another profile of a finished run's report. Returns what is
+        stored, and whether this call stored it (False: it was there).
+        """
+        meta = report.metadata
+        try:
+            with self.engine.begin() as conn:
+                self._load(conn, meta.run_id, client_id)
+                self._insert_report(conn, client_id, report, self.clock())
+        except IntegrityError:
+            return self.get_report(client_id, meta.run_id, meta.profile), False
+        return report, True
+
+    def _insert_report(
+        self, conn: Connection, client_id: str, report: Report, now: datetime
+    ) -> None:
+        meta = report.metadata
+        conn.execute(
+            insert(self.tables.reports).values(
+                run_id=meta.run_id,
+                profile=meta.profile.value,
+                report_version=meta.report_version,
+                client_id=client_id,
+                report=report.model_dump(mode="json"),
+                created_at=now,
+            )
+        )
+        info = meta.narrative
+        payload = {
+            "profile": meta.profile.value,
+            "report_version": meta.report_version,
+            "narrative": info.source,
+            "fallback_reason": info.fallback_reason,
+            "rejected": list(info.rejected),
+            "warnings": list(info.warnings),
+        }
+        self._event(conn, meta.run_id, client_id, "report", payload, now)
 
     def _metrics(self, conn: Connection, run_id: str, client_id: str) -> list[Metric]:
         table = self.tables.metrics
@@ -678,11 +765,13 @@ class RunStore:
         error_code: str | None = None,
         error_message: str | None = None,
         analysis: Analysis | None = None,
+        report: Report | None = None,
     ) -> Run:
         """
         Moves the run to ``target`` and records the event, atomically.
-        ``analysis`` (the run's findings and how validation went) is stored
-        in the same transaction, so a run never ends without it.
+        ``analysis`` (the run's findings and how validation went) and
+        ``report`` are stored in the same transaction, so a run never moves
+        on without them.
 
         Raises:
             IllegalTransitionError: the table doesn't allow it (a bug).
@@ -719,6 +808,8 @@ class RunStore:
                 raise StaleRunError(f"run {run.id} changed under {owner}")
             if analysis is not None:
                 self._store_analysis(conn, run, analysis, now)
+            if report is not None:
+                self._insert_report(conn, run.client_id, report, now)
             self._event(conn, run.id, run.client_id, "status", payload, now)
             return self._load(conn, run.id, run.client_id)
 
@@ -920,6 +1011,11 @@ class RunStore:
         """The run's metrics (runner side)."""
         with self.engine.connect() as conn:
             return self._metrics(conn, run.id, run.client_id)
+
+    def run_findings(self, run: Run) -> list[Finding]:
+        """The run's findings (runner side)."""
+        with self.engine.connect() as conn:
+            return self._findings(conn, run.id, run.client_id)
 
     def failed_steps(self, run: Run) -> list[Step]:
         """The run's failed steps, oldest first (runner side: for re-planning)."""

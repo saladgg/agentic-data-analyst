@@ -6,7 +6,7 @@ status moves through a fixed transition table; anything else is a bug, so
 ``check_transition`` raises rather than letting a run reach an
 inconsistent state.
 
-    queued ─► planning ─► executing ─► analysing ─► completed
+    queued ─► planning ─► executing ─► analysing ─► reporting ─► completed
                               │  ▲
                               ▼  │
                           replanning
@@ -16,9 +16,9 @@ A planner turns the objective into a ``Plan``; a failed data step can send
 the run back for a bounded number of re-plans (agent backlog PLAN-4).
 Every run passes through ``analysing``, where code assembles findings from
 the computed metrics and validates them, so a run can't complete with a
-critical validation failure (invariant I-9). ``needs_input``,
-``awaiting_approval`` and ``reporting`` are added with the phases that use
-them; see docs/todos/02_agentic_data_analyst.md §6.2.
+critical validation failure (invariant I-9), then through ``reporting``,
+which writes its report. ``needs_input`` and ``awaiting_approval`` are
+added with the phase that uses them; see docs/todos/02_agentic_data_analyst.md §6.2.
 """
 
 from dataclasses import dataclass, field
@@ -34,6 +34,7 @@ class RunStatus(StrEnum):
     EXECUTING = "executing"
     REPLANNING = "replanning"
     ANALYSING = "analysing"
+    REPORTING = "reporting"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -61,6 +62,9 @@ TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
         {RunStatus.EXECUTING, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.ANALYSING: frozenset(
+        {RunStatus.REPORTING, RunStatus.FAILED, RunStatus.CANCELLED}
+    ),
+    RunStatus.REPORTING: frozenset(
         {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.COMPLETED: frozenset(),

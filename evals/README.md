@@ -15,6 +15,8 @@ context or self-correction are measured rather than guessed.
 | [`scoring.py`](scoring.py) | Result comparison |
 | [`run.py`](run.py) | The runner (`python -m evals.run --help`) |
 | [`agent_cases.toml`](agent_cases.toml), [`agent_run.py`](agent_run.py) | Analysis-run cases and their runner (below) |
+| [`golden_reports/`](golden_reports) | The Markdown reports two of those runs must produce |
+| [`narrative_review.md`](narrative_review.md) | Rubric and log for the human review of narrative quality, once per release |
 
 ## Running it
 
@@ -100,6 +102,35 @@ failing, an objective the data can't answer, and five that compute: the
 milestone question (the largest decline), the fastest-growing category,
 revenue shares, a total over a series with a missing month (which must say
 so), and a follow-up question when the first query missed a period.
+
+### Reports
+
+Every completed run must have a report in which each number is a metric's
+(`report_coverage`, 100%), in replay and live. In replay, a case can also
+record the narrator's answers (`narratives`, in order) and say what must
+come of them:
+
+```toml
+[cases.report]
+narrative = "template"        # who wrote the prose in the end
+rejected = ["number"]         # the problems found in rejected answers
+golden = "template_only.md"   # compared after ids and times are replaced
+```
+
+Five cases extend another one (`extends = "<id>"`) with a narrator that
+misbehaves: it invents a number, cites a metric it wasn't given, claims a
+cause, describes one country with another's figure, or drops a caveat.
+
+After an intended change to a report's wording or layout, rewrite the
+golden files and review the diff:
+
+```bash
+uv run python -m evals.agent_run --provider replay --update-golden
+```
+
+The output lists, per run, who wrote the prose, warnings, report tokens
+and the run's time. Whether the prose is any good is judged by a person
+with [`narrative_review.md`](narrative_review.md), never by a model.
 
 The cases use Postgres date functions, so they need a Postgres
 `EVAL_DATABASE_URL` (`make test-postgres` and CI run them);

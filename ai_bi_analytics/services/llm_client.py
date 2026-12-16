@@ -9,7 +9,7 @@ Two layers:
   the process, with a request timeout and bounded retries.
 - ``LLMClient``: the tasks, each with its own model and token cap:
   ``generate_sql`` (structured output) and ``explain`` for the pipeline,
-  ``plan`` for the analysis planner. All return the provider's token
+  ``plan`` and ``narrate`` for analysis runs. All return the provider's token
   usage.
 """
 
@@ -326,6 +326,21 @@ class LLMClient:
             prompt=prompt,
             model=self._cfg.llm_plan_model,
             max_tokens=self._cfg.llm_plan_max_tokens,
+            response_format=response_format,
+        )
+
+    def narrate(
+        self, *, system: str, prompt: str, response_format: ResponseFormat
+    ) -> Completion:
+        """
+        The report narrator's call (agent backlog RPT-3). Like ``plan``:
+        the agent owns the prompt and schema (agent/report/narrator.py).
+        """
+        return self.provider.complete(
+            system=system,
+            prompt=prompt,
+            model=self._cfg.llm_narrate_model,
+            max_tokens=self._cfg.llm_narrate_max_tokens,
             response_format=response_format,
         )
 

@@ -218,9 +218,10 @@ for callers that only need the rows.
 
 ## Agent layer (in progress)
 
-Phases 1 to 3 are built: durable runs, planned by the model, executed
-through tools, with exact metrics and validated findings. The rest
-(reports, human oversight) is planned. The design is in
+Phases 1 to 4 are built: durable runs, planned by the model, executed
+through tools, with exact metrics, validated findings and a report. Human
+oversight (Phase 5: `awaiting_approval` and `needs_input` below) is
+planned. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -240,19 +241,20 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-### What runs today (Phases 1 to 3)
+### What runs today (Phases 1 to 4)
 
 A run is planned by the model, checked by code, then executed step by
 step through read-only tools. A step that fails in a way another
 question may avoid sends the run back to the planner, with what it has
 learned so far. When the steps are done, code turns the computed metrics
-into findings and checks each one against its evidence. No number comes
-from a model.
+into findings and checks each one against its evidence, and builds a
+report from them. A model may write the report's prose, but no number in
+it: it writes placeholders, and code fills them in.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
-| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics` and `findings` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics and findings are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings` and `reports` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
 | Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
 | Planner | `agent/planner.py` | One structured call (`LLMClient.plan`, `LLM_PLAN_MODEL`, schema `analysis_plan`, strict). Static rules; the objective, `as_of`, the client's narrowed scope, glossary, tool catalogue and, on a re-plan, evidence and failure summaries go in `untrusted_block`s (I-8). Code then validates: known tools, valid inputs, dependencies that resolve without cycles, `compute` inputs whose step returns what the operation needs, new step ids, and steps, `ask_data` calls and estimated tokens within what the run has left. One re-prompt with the reasons, then `plan_invalid`. An empty plan with a `limitation` completes the run: "the data can't answer this" is an answer. |
@@ -260,13 +262,16 @@ from a model.
 | Evidence | `agent/tools/ask_data.py`, `agent/summary.py` | Each result is stored with the SQL that ran (row filters applied), assumptions, `truncated`, `source` (llm or cache), `executed_at`, scope and context fingerprints and `sql_model`, capped per run (`AGENT_MAX_EVIDENCE_BYTES`). Cached answers carry when they were computed (an older entry without that is a miss). The planner sees only bounded summaries: columns, roles, row count, exact min/max/sum, first and last rows. |
 | Compute | `agent/tools/compute.py`, `agent/periods.py` | A closed set of operations on an earlier step's result: `total`, `share`, `period_change`, `series_change`, `rank`, `summary_stats`. `Decimal` throughout: sums and differences are exact, percentages round half-even to 4 decimals, means to 6. A value that can't be computed is a typed `undefined` (`zero_denominator`, `negative_denominator`, `missing_value`, `no_values`), never inf, NaN or zero. Truncated evidence is refused (`truncated_input`). A missing period is a gap recorded as a caveat, not interpolated; a period still running at `as_of` is a caveat too. If a requested period has no data at all, the run goes back once to ask for it (`insufficient_evidence`). |
 | Findings | `agent/findings.py` | Code decides what the metrics show: the largest decrease (`anomaly`), increase, share, a total, or what is undefined (`limitation`). Each finding lists its metrics, headline first, and its evidence; one without either can't be constructed. |
-| Validation | `agent/validation.py` | In the `analysing` state. Critical: the evidence is this run's and whole, every metric and rank recomputed from the stored rows by an independent implementation (exact fractions) matches, every percentage names a non-zero denominator. A failure ends the run as `validation_failed` (I-9). Caveats: periods of the objective without data, comparisons outside them, cached answers older than `AGENT_MAX_EVIDENCE_AGE_SECONDS`, and findings that contradict each other. The outcome of every check is a `validation` event, stored with the findings in the transaction that ends the run. |
-| Runner | `agent/runner.py` | queued → planning → executing → analysing → completed, with executing → replanning → executing at most `AGENT_MAX_REPLANS` times, after a step fails with `contract_mismatch`, `query_failed`, `unsafe_sql`, `query_too_expensive`, `truncated_input`, `invalid_input` or `insufficient_evidence`. Steps run in dependency order, one at a time, each persisted before the next; re-planned steps get new ids (s3, s4, ...) and may depend on completed ones. Resumes skip completed steps, and a run resumed in replanning doesn't plan twice. |
+| Validation | `agent/validation.py` | In the `analysing` state. Critical: the evidence is this run's and whole, every metric and rank recomputed from the stored rows by an independent implementation (exact fractions) matches, every percentage names a non-zero denominator. A failure ends the run as `validation_failed` (I-9). Caveats: periods of the objective without data, comparisons outside them, cached answers older than `AGENT_MAX_EVIDENCE_AGE_SECONDS`, and findings that contradict each other. Metrics that no finding cites are recomputed as well, because the report's tables show them. The outcome of every check is a `validation` event, stored with the findings in the transaction that moves the run to `reporting`. |
+| Report | `agent/report/build.py`, `models.py`, `tables.py`, `charts.py`, `format.py`, `phrases.py` | In the `reporting` state. A `Report` is data: sections of typed blocks whose text is a list of spans (`text`, `data`, `metric`, `evidence`). A placeholder look-alike inside a segment's name is a `data` span, so it can't be filled in. Tables and Vega-Lite charts (two fixed templates) come from evidence and metrics. Each run stores the `analyst` profile (all sections) with the transition to `completed`; `executive` is a filter of it. Over `AGENT_MAX_REPORT_BYTES`, table rows go first, then charts, then SQL. |
+| Narrator | `agent/report/narrator.py`, `checks.py` | One structured call (`LLMClient.narrate`, `LLM_NARRATE_MODEL`) with the findings, their metrics and caveats as `untrusted_block`s. Code rejects: a number not written as `{{m:<id>}}` (digits or words; years of the run, dates and names in the data are allowed), an id the narrator wasn't given, a metric in a sentence about another segment, a recommendation without a finding, and a cited finding whose caveats it doesn't list. Caveats are listed by id and printed word for word by code. Causal wording is a warning, printed in the report. One re-prompt with the reasons; then, or when the LLM, budget or deadline gives out, the report uses fixed phrases and says why (`fallback_reason`). Only a cancel stops a run here. |
+| Rendering | `agent/report/render/` | On demand, deterministic. Markdown is canonical, with everything from the run escaped. HTML is one Jinja2 template with autoescape; its own CSP allows only the three version-pinned Vega scripts (SRI) and one hashed inline script, with no `eval`. Charts always have their table next to them, which is also the fallback without JavaScript. Served as an attachment, because the API's own CSP blocks scripts. |
+| Runner | `agent/runner.py` | queued → planning → executing → analysing → reporting → completed, with executing → replanning → executing at most `AGENT_MAX_REPLANS` times, after a step fails with `contract_mismatch`, `query_failed`, `unsafe_sql`, `query_too_expensive`, `truncated_input`, `invalid_input` or `insufficient_evidence`. Steps run in dependency order, one at a time, each persisted before the next; re-planned steps get new ids (s3, s4, ...) and may depend on completed ones. Resumes skip completed steps, a run resumed in replanning doesn't plan twice, and one resumed in reporting only writes the report. |
 | Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, planner calls included, so a cancel stops a self-correction mid-step (I-7). Each tool also has its own timeout. The daily `SpendBudget` still applies, plus an active-runs cap per client. |
-| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens`. |
-| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers) (`make eval-agent-replay`, 100% in CI; live nightly). |
+| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, `agent.report`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens`, `.reports{narrative,reason}` (how often the prose falls back, and why), `.report.duration`. |
+| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers). Reports: every number resolves to a metric, golden Markdown files, and narrators that misbehave in each way above (`make eval-agent-replay`, 100% in CI; live nightly). |
 
-The decisions below (D-1 to D-12) were recorded before the code, so they
+The decisions below (D-1 to D-13) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match
 the design doc.
 
@@ -438,3 +443,27 @@ tool descriptions in front of the planner, and no analysis needs an
 external tool.
 
 **Revisit when** an analysis needs a specific external read-only source.
+
+## Decision: a Next.js web app replaces Streamlit (D-13)
+
+**Context.** The Streamlit demo reruns the whole page on each interaction,
+has no URL per run, and can't be made into something users sign in to
+without working around the framework. Phase 5 needs forms, approvals and
+countdowns. The API authenticates with secret client keys
+(`x-api-key`), which a browser must not hold.
+
+**Options.** (1) Keep Streamlit. (2) A static single-page app (React with
+Vite). (3) Next.js with TypeScript. (4) SvelteKit.
+
+**Decision: option 3.** It has a server side, so the API key stays there
+and the browser talks only to the app; option 2 would need a separate
+backend for that. Reports are trees of typed blocks, which map directly
+onto React components, with types generated from the OpenAPI schema.
+SvelteKit would also work, but React has the larger choice of accessible
+components and of people who know it. The cost is a second toolchain (Node)
+in CI and a second image. FastAPI remains the only backend: the app's
+server forwards requests and holds sessions, with no business logic.
+
+**Status.** Planned (Phase 4b). Streamlit stays until the app has parity.
+
+**Revisit when** the API gets per-user tokens that a browser may hold.

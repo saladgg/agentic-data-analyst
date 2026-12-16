@@ -29,9 +29,17 @@ from ai_bi_analytics.agent.models import (
     check_transition,
     single_question_plan,
 )
+from ai_bi_analytics.agent.report.models import (
+    ModelIds,
+    NarrativeInfo,
+    Profile,
+    Report,
+    ReportMetadata,
+)
 from ai_bi_analytics.agent.store import Analysis, NewRun, StaleRunError, aware
 from ai_bi_analytics.core.errors import (
     IdempotencyConflictError,
+    ReportNotFoundError,
     RunNotCancellableError,
     RunNotFoundError,
     TooManyActiveRunsError,
@@ -461,9 +469,10 @@ def analyse(store, run, *findings):
     for status in (RunStatus.EXECUTING, RunStatus.ANALYSING):
         run = store.transition(run, status, OWNER)
     checks = [{"check": "recompute", "outcome": "ok", "details": []}]
-    return store.transition(
-        run, RunStatus.COMPLETED, OWNER, analysis=Analysis(findings, checks)
+    run = store.transition(
+        run, RunStatus.REPORTING, OWNER, analysis=Analysis(findings, checks)
     )
+    return store.transition(run, RunStatus.COMPLETED, OWNER)
 
 
 def test_metrics_and_findings_round_trip(store):
@@ -495,8 +504,8 @@ def test_metrics_and_findings_round_trip(store):
     assert store.list_metrics("acme", run.id) == [total, change]
     assert str(store.run_metrics(run)[0].value) == "0.10"  # exact
     assert store.list_findings("acme", run.id) == [finding]
-    event = store.list_events("acme", run.id)[-2]
-    assert (event.type, event.payload["findings"]) == ("validation", 1)
+    (event,) = (e for e in store.list_events("acme", run.id) if e.type == "validation")
+    assert event.payload["findings"] == 1
     for read in (store.list_metrics, store.list_findings):
         with pytest.raises(RunNotFoundError):
             read("intruder", run.id)
@@ -516,10 +525,68 @@ def test_a_lost_lease_stores_no_findings(store):
 
     with pytest.raises(StaleRunError):
         store.transition(
-            run, RunStatus.COMPLETED, "worker-b", analysis=Analysis((finding,), [])
+            run, RunStatus.REPORTING, "worker-b", analysis=Analysis((finding,), [])
         )
 
     assert store.list_findings("acme", run.id) == []
+
+
+def make_report(run, profile=Profile.ANALYST, **overrides):
+    """The smallest report there is: the store doesn't look inside."""
+    values = {
+        "run_id": run.id,
+        "client_id": run.client_id,
+        "objective": run.objective,
+        "profile": profile,
+        "renderer_version": 1,
+        "as_of": run.as_of,
+        "generated_at": datetime(2026, 1, 1, tzinfo=UTC),
+        "narrative": NarrativeInfo(source="template", fallback_reason="rejected"),
+        "models": ModelIds(plan="m"),
+        "evidence": (),
+        **overrides,
+    }
+    return Report(metadata=ReportMetadata(**values), sections=())
+
+
+def reporting(store):
+    run = planning(store)
+    for status in (RunStatus.EXECUTING, RunStatus.ANALYSING, RunStatus.REPORTING):
+        run = store.transition(run, status, OWNER)
+    return run
+
+
+def test_a_run_completes_with_its_report(store):
+    run = reporting(store)
+    report = make_report(run)
+
+    with pytest.raises(StaleRunError):
+        store.transition(run, RunStatus.COMPLETED, "worker-b", report=report)
+    with pytest.raises(ReportNotFoundError):
+        store.get_report("acme", run.id, Profile.ANALYST)
+
+    store.transition(run, RunStatus.COMPLETED, OWNER, report=report)
+
+    assert store.get_report("acme", run.id, Profile.ANALYST) == report
+    with pytest.raises(ReportNotFoundError):
+        store.get_report("acme", run.id, Profile.EXECUTIVE)
+    with pytest.raises(RunNotFoundError):
+        store.get_report("intruder", run.id, Profile.ANALYST)
+    (event,) = (e for e in store.list_events("acme", run.id) if e.type == "report")
+    assert event.payload["narrative"] == "template"
+    assert event.payload["fallback_reason"] == "rejected"
+
+
+def test_the_first_report_of_a_profile_stays(store):
+    """Reports are insert-only: two requests at once get the same one."""
+    run = reporting(store)
+    first = make_report(run, Profile.EXECUTIVE)
+    later = make_report(
+        run, Profile.EXECUTIVE, generated_at=datetime(2026, 2, 1, tzinfo=UTC)
+    )
+
+    assert store.add_report("acme", first) == (first, True)
+    assert store.add_report("acme", later) == (first, False)
 
 
 def planning(store):

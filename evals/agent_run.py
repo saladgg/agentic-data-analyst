@@ -1,6 +1,6 @@
 """
 Run the agent cases through the real run machinery and score them (agent
-backlog EVAL-1, EVAL-2).
+backlog EVAL-1 to EVAL-3).
 
     python -m evals.agent_run --database-url URL [--provider replay|live]
 
@@ -12,11 +12,15 @@ status, how many re-plans it took, the evidence it kept (the roles each
 result has, and its rows against a reference query), whether it reported a
 limitation, and its findings: the headline metric's identity (topic,
 metric, segment) and value against a known answer, never any wording.
+Every completed run must also have a report whose prose has no number that
+isn't a metric's. With recorded answers, a case can say what the narrator's
+checks must make of its ``narratives``, and name a golden Markdown report.
 
 - ``replay`` (CI): the planner's answers come from the case's ``plans``
   (in order) and SQL generation's from its ``sql`` table, keyed by the
   normalised sub-question (its first line, so a contract retry's
-  rephrased question finds the same list). Deterministic and free.
+  rephrased question finds the same list), and the narrator's from its
+  ``narratives`` (in order). Deterministic and free.
 - ``live``: the configured provider plans and writes the SQL.
 
 Run state goes to a throwaway SQLite store; the shop is (re)seeded like
@@ -29,7 +33,9 @@ import os
 import re
 import sys
 import tempfile
+import time
 import tomllib
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -38,7 +44,10 @@ from typing import Any, cast
 
 import redis
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import Evidence, Finding, Metric, Run
+from ai_bi_analytics.agent.models import Evidence, Finding, Metric, Run, RunStatus
+from ai_bi_analytics.agent.report.checks import Vocabulary, coverage
+from ai_bi_analytics.agent.report.models import Profile, Report
+from ai_bi_analytics.agent.report.render import render_markdown
 from ai_bi_analytics.agent.runner import RunnerDeps, RunRunner
 from ai_bi_analytics.agent.store import NewRun, RunStore
 from ai_bi_analytics.core.config import Settings
@@ -69,7 +78,10 @@ from evals.scoring import normalise, rows_match
 HERE = Path(__file__).resolve().parent
 AGENT_CASES = HERE / "agent_cases.toml"
 FACTS = HERE / "facts.toml"
+GOLDEN_REPORTS = HERE / "golden_reports"
 EVAL_CLIENT = "eval"
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 _QUESTION = re.compile(r"<question>\n(.*?)\n</question>", re.DOTALL)
 
 
@@ -97,6 +109,19 @@ class ExpectedFinding:
 
 
 @dataclass(frozen=True)
+class ExpectedReport:
+    """What the recorded narratives must lead to (replay only)."""
+
+    # Who wrote the prose in the end: model, or template after a fallback.
+    narrative: str
+    # Problem codes the checks must have found in rejected answers.
+    rejected: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    # A file in evals/golden_reports.
+    golden: str | None = None
+
+
+@dataclass(frozen=True)
 class AgentCase:
     id: str
     objective: str
@@ -107,7 +132,9 @@ class AgentCase:
     evidence: tuple[ExpectedEvidence, ...] = ()
     findings: tuple[ExpectedFinding, ...] = ()
     # Replay only.
+    report: ExpectedReport | None = None
     plans: tuple[str, ...] = ()
+    narratives: tuple[str, ...] = ()
     sql: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -142,6 +169,33 @@ def _expected_finding(raw: dict[str, Any], facts: dict[str, str]) -> ExpectedFin
     )
 
 
+def _expected_report(raw: dict[str, Any] | None) -> ExpectedReport | None:
+    if raw is None:
+        return None
+    return ExpectedReport(
+        narrative=raw["narrative"],
+        rejected=tuple(sorted(raw.get("rejected", ()))),
+        warnings=tuple(sorted(raw.get("warnings", ()))),
+        golden=raw.get("golden"),
+    )
+
+
+def _recorded(answers: Iterable[Any]) -> tuple[str, ...]:
+    """Recorded model answers: TOML tables, or strings for unparsable ones."""
+    return tuple(a if isinstance(a, str) else json.dumps(a) for a in answers)
+
+
+def _with_bases(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cases with what they take over from the case they ``extend``."""
+    whole: dict[str, dict[str, Any]] = {}
+    resolved = []
+    for item in items:
+        base = whole[item["extends"]] if "extends" in item else {}
+        resolved.append({**base, **item})
+        whole[item["id"]] = resolved[-1]
+    return resolved
+
+
 def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[AgentCase]:
     fact_sql = {fact_id: f.sql for fact_id, f in load_facts(facts).items()}
     data = tomllib.loads(path.read_text())
@@ -159,16 +213,15 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
             findings=tuple(
                 _expected_finding(f, fact_sql) for f in item.get("findings", ())
             ),
-            plans=tuple(
-                p if isinstance(p, str) else json.dumps(p)
-                for p in item.get("plans", ())
-            ),
+            report=_expected_report(item.get("report")),
+            plans=_recorded(item.get("plans", ())),
+            narratives=_recorded(item.get("narratives", ())),
             sql={
                 normalise_question(q): tuple(answers)
                 for q, answers in item.get("sql", {}).items()
             },
         )
-        for item in data["cases"]
+        for item in _with_bases(data["cases"])
     ]
     ids = [c.id for c in cases]
     if len(ids) != len(set(ids)):
@@ -178,8 +231,8 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
 
 class AgentReplayProvider:
     """
-    Answers by task, from one case's recordings: the planner by order,
-    SQL generation by normalised sub-question (in order, so a
+    Answers by task, from one case's recordings: the planner and the
+    narrator by order, SQL generation by normalised sub-question (in order, so a
     self-correction or contract retry gets the next answer).
     """
 
@@ -187,6 +240,7 @@ class AgentReplayProvider:
 
     def __init__(self, case: AgentCase) -> None:
         self._plans = list(case.plans)
+        self._narratives = list(case.narratives)
         self._sql = {q: list(answers) for q, answers in case.sql.items()}
 
     def complete(
@@ -201,6 +255,9 @@ class AgentReplayProvider:
         name = response_format.name if response_format else None
         if name == "analysis_plan":
             text_ = self._plans.pop(0) if self._plans else "no recorded plan"
+            return Completion(text_, LLMUsage())
+        if name == "report_narrative":
+            text_ = self._narratives.pop(0) if self._narratives else "none recorded"
             return Completion(text_, LLMUsage())
         match = _QUESTION.search(prompt)
         key = normalise_question(match.group(1)) if match else ""
@@ -225,6 +282,13 @@ class AgentCaseResult:
     llm_calls: int
     input_tokens: int
     output_tokens: int
+    seconds: float
+    # Who wrote the report's prose (None: no report), the share of its
+    # numbers that are metrics', and what its checks said.
+    narrative: str | None
+    report_coverage: float | None
+    report_warnings: int
+    report_tokens: int
 
 
 def agent_settings(cfg: Settings, store_url: str) -> Settings:
@@ -310,6 +374,50 @@ def score(
     return None
 
 
+def normalise_report(markdown: str) -> str:
+    """A rendered report without what differs between two identical runs."""
+    ids: dict[str, str] = {}
+
+    def stable(match: re.Match[str]) -> str:
+        return ids.setdefault(match[0], f"<id-{len(ids) + 1}>")
+
+    return _TIME.sub("<time>", _UUID.sub(stable, markdown))
+
+
+def _coverage(report: Report) -> float:
+    years = frozenset(re.findall(r"\b\d{4}\b", report.metadata.objective))
+    words = Vocabulary(
+        years=years | {str(report.metadata.as_of.year)},
+        objective=report.metadata.objective,
+    )
+    resolved, total = coverage(report, words)
+    return resolved / total if total else 1.0
+
+
+def score_report(
+    want: ExpectedReport | None, report: Report | None, *, update: bool = False
+) -> str | None:
+    """Why the report isn't right; None when it is. ``want``: replay only."""
+    if report is None:
+        return "a completed run has no report"
+    if (covered := _coverage(report)) < 1:
+        return f"only {covered:.0%} of the report's numbers come from metrics"
+    if want is None:
+        return None
+    info = report.metadata.narrative
+    got = (info.source, tuple(sorted(info.rejected)), tuple(sorted(info.warnings)))
+    expected = (want.narrative, want.rejected, want.warnings)
+    if got != expected:
+        return f"narrative (source, rejected, warnings) {got}, expected {expected}"
+    if want.golden is None:
+        return None
+    path = GOLDEN_REPORTS / want.golden
+    rendered = normalise_report(render_markdown(report))
+    if update:
+        path.write_text(rendered)
+    return None if path.read_text() == rendered else f"report differs from {path.name}"
+
+
 def _pipeline_builder(cfg: Settings, context: SemanticContext | None):
     schema = SchemaProvider(cfg)
 
@@ -336,6 +444,8 @@ def run_case(
     store: RunStore,
     sessions: sessionmaker[Session],
     context: SemanticContext | None,
+    replay: bool = True,
+    update_golden: bool = False,
 ) -> AgentCaseResult:
     counter = CountingProvider(provider)
     deps = RunnerDeps(
@@ -349,6 +459,7 @@ def run_case(
     created, _ = store.create_run(
         NewRun(EVAL_CLIENT, case.objective, case.as_of), max_active=1000
     )
+    started = time.perf_counter()
     run = runner.execute(cast(Run, store.claim(runner.owner, run_id=created.id)))
     evidence = [
         store.get_evidence(EVAL_CLIENT, run.id, e.id)
@@ -358,6 +469,13 @@ def run_case(
     metrics = {m.id: m for m in store.list_metrics(EVAL_CLIENT, run.id)}
     with sessions() as session:
         reason = score(case, run, evidence, findings, metrics, session)
+    seconds = time.perf_counter() - started
+    report = None
+    if run.status is RunStatus.COMPLETED:
+        report = store.get_report(EVAL_CLIENT, run.id, Profile.ANALYST)
+        want = case.report if replay else None
+        reason = reason or score_report(want, report, update=update_golden)
+    info = report.metadata.narrative if report else None
     return AgentCaseResult(
         id=case.id,
         passed=reason is None,
@@ -369,6 +487,11 @@ def run_case(
         llm_calls=counter.calls,
         input_tokens=counter.usage.input_tokens,
         output_tokens=counter.usage.output_tokens,
+        seconds=round(seconds, 3),
+        narrative=info.source if info else None,
+        report_coverage=_coverage(report) if report else None,
+        report_warnings=len(info.warnings) if info else 0,
+        report_tokens=info.input_tokens + info.output_tokens if info else 0,
     )
 
 
@@ -379,6 +502,7 @@ def run(
     schema: str = DEFAULT_SCHEMA,
     case_ids: list[str] | None = None,
     cases_path: Path = AGENT_CASES,
+    update_golden: bool = False,
 ) -> list[AgentCaseResult]:
     cases = load_agent_cases(cases_path)
     if case_ids:
@@ -412,6 +536,8 @@ def run(
                     store=store,
                     sessions=sessions,
                     context=context,
+                    replay=live is None,
+                    update_golden=update_golden,
                 )
                 for case in cases
             ]
@@ -431,6 +557,13 @@ def summarise(results: list[AgentCaseResult]) -> dict[str, object]:
         "llm_calls": sum(r.llm_calls for r in results),
         "input_tokens": sum(r.input_tokens for r in results),
         "output_tokens": sum(r.output_tokens for r in results),
+        "report_coverage": min(
+            (r.report_coverage for r in results if r.report_coverage is not None),
+            default=None,
+        ),
+        "report_warnings": sum(r.report_warnings for r in results),
+        "report_tokens": sum(r.report_tokens for r in results),
+        "model_narratives": sum(r.narrative == "model" for r in results),
     }
 
 
@@ -447,6 +580,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--case", action="append", dest="cases", help="Run one case.")
     parser.add_argument("--cases-file", type=Path, default=AGENT_CASES)
     parser.add_argument("--report", type=Path, help="Write a JSON report here.")
+    parser.add_argument(
+        "--update-golden",
+        action="store_true",
+        help="Rewrite evals/golden_reports from this run (replay only); review the "
+        "diff.",
+    )
     args = parser.parse_args(argv)
     if not args.database_url:
         parser.error("--database-url or EVAL_DATABASE_URL is required")
@@ -457,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
         schema=args.schema,
         case_ids=args.cases,
         cases_path=args.cases_file,
+        update_golden=args.update_golden and args.provider == "replay",
     )
     summary = summarise(results)
     for r in results:
@@ -467,7 +607,9 @@ def main(argv: list[str] | None = None) -> int:
     print(  # noqa: T201
         f"\nagent accuracy {summary['passed']}/{summary['cases']} "
         f"({summary['accuracy']:.0%}), {summary['llm_calls']} LLM calls, "
-        f"{summary['input_tokens']} in / {summary['output_tokens']} out tokens"
+        f"{summary['input_tokens']} in / {summary['output_tokens']} out tokens; "
+        f"{summary['model_narratives']} reports written by the model, "
+        f"{summary['report_warnings']} warnings"
     )
     if args.report:
         args.report.write_text(

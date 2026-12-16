@@ -1,7 +1,8 @@
 """
-Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4, VAL-2).
+Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4,
+VAL-2, RPT-3, RPT-4).
 
-    queued ─► planning ─► executing ─► analysing ─► completed
+    queued ─► planning ─► executing ─► analysing ─► reporting ─► completed
                              │  ▲
                              ▼  │
                          replanning        (at most AGENT_MAX_REPLANS)
@@ -20,6 +21,12 @@ When the steps are done, code assembles findings from the computed metrics
 (agent/findings.py) and checks them against the evidence
 (agent/validation.py). A wrong number fails the run: it can't complete
 with a critical validation failure (invariant I-9).
+
+Then the report (agent/report): a model phrases the findings, code checks
+the text and fills in the numbers. If the model is unavailable, its text
+is rejected twice or the run is out of tokens or time, fixed phrases take
+its place: by then the findings are validated, and a run that has them
+always gets a report. Only cancelling stops it.
 
 Every state change goes through ``RunStore.transition``, which checks the
 transition table and that this runner still holds the lease. Each step's
@@ -41,6 +48,7 @@ cost gate, daily budget and audit log apply exactly as they do for
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -72,6 +80,14 @@ from ai_bi_analytics.agent.planner import (
     PlanRequest,
     renumber,
     topological_order,
+)
+from ai_bi_analytics.agent.report.build import build_report
+from ai_bi_analytics.agent.report.facts import ReportFacts
+from ai_bi_analytics.agent.report.models import ModelIds, Report
+from ai_bi_analytics.agent.report.narrator import (
+    Narration,
+    NarrationRequest,
+    narrate,
 )
 from ai_bi_analytics.agent.store import Analysis, RunStore, StaleRunError
 from ai_bi_analytics.agent.summary import (
@@ -246,7 +262,11 @@ class RunRunner:
                     run = self._plan(run)
                 run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
             if run.status is RunStatus.ANALYSING:
-                return self._analyse(run)
+                run = self._analyse(run)
+                if run.status is not RunStatus.REPORTING:
+                    return run
+            if run.status is RunStatus.REPORTING:
+                return self._report(run)
             try:
                 run = self._execute(run, stop)
                 if run.status is RunStatus.EXECUTING:  # asked to stop
@@ -535,8 +555,9 @@ class RunRunner:
 
     def _analyse(self, run: Run) -> Run:
         """
-        Assembles and validates the findings, and ends the run with them.
-        Nothing is stored until it ends, so a resumed run just does it again.
+        Assembles and validates the findings, and moves on with them, or
+        ends the run if one is wrong. Nothing is stored until then, so a
+        resumed run just does it again.
         """
         run = self._checkpoint(run)
         with tracer.start_as_current_span("agent.analyse") as span:
@@ -562,7 +583,9 @@ class RunRunner:
             validation.findings, [c.to_json() for c in validation.checks]
         )
         if not validation.failures:
-            return self._finish(run, RunStatus.COMPLETED, analysis=analysis)
+            return self.store.transition(
+                run, RunStatus.REPORTING, self.owner, analysis=analysis
+            )
         failed = ", ".join(c.name for c in validation.failures)
         logger.error("Run failed validation: %s", failed)
         return self._finish(
@@ -571,6 +594,71 @@ class RunRunner:
             RunErrorCode.VALIDATION_FAILED,
             f"The findings didn't pass validation ({failed}).",
             analysis,
+        )
+
+    # ------------------------------------------------------------------
+    # Report
+    # ------------------------------------------------------------------
+
+    def _report(self, run: Run) -> Run:
+        """Writes the report and completes the run with it."""
+        started = time.perf_counter()
+        with tracer.start_as_current_span("agent.report") as span:
+            facts = ReportFacts(
+                run=run,
+                plan=cast(Plan, run.plan),
+                steps=self.store.completed_steps(run),
+                results=self._results(run),
+                findings=self.store.run_findings(run),
+                metrics={m.id: m for m in self.store.run_metrics(run)},
+            )
+            narration, usage = self._narrate(run, facts)
+            report = build_report(
+                facts,
+                narration,
+                models=self._model_ids(facts, narration),
+                usage=usage,
+                now=self.store.clock(),
+                max_bytes=self.deps.cfg.agent_max_report_bytes,
+            )
+            source = report.metadata.narrative.source
+            span.set_attribute("aibi.report.narrative", source)
+        metrics.agent_reports.add(
+            1, {"narrative": source, "reason": narration.fallback_reason or "ok"}
+        )
+        metrics.agent_report_duration.record(time.perf_counter() - started)
+        return self._finish(run, RunStatus.COMPLETED, report=report)
+
+    def _narrate(self, run: Run, facts: ReportFacts) -> tuple[Narration, LLMUsage]:
+        """The narrator's prose, or why there is none, and what it cost."""
+        llm, guarded = self._guarded_llm(run)
+        request = NarrationRequest(facts)
+        try:
+            self._checkpoint(run)
+            if not request.worth_narrating:
+                return Narration(fallback_reason="no_findings"), guarded.usage
+            narration = narrate(llm, request)
+        except RunStoppedError as exc:
+            if exc.code == CANCELLED_CODE:
+                self._charge(run, guarded.usage)
+                raise
+            narration = Narration(fallback_reason=exc.code)
+        except AppError:
+            logger.warning("The narrator was unavailable", exc_info=True)
+            narration = Narration(fallback_reason="llm_unavailable")
+        if narration.rejected:
+            logger.warning("Narrative rejected: %s", ", ".join(narration.rejected))
+        self._charge(run, guarded.usage)
+        return narration, guarded.usage
+
+    def _model_ids(self, facts: ReportFacts, narration: Narration) -> ModelIds:
+        cfg = self.deps.cfg
+        return ModelIds(
+            plan=cfg.llm_plan_model,
+            sql=tuple(
+                dict.fromkeys(e.sql_model for e in facts.evidence if e.sql_model)
+            ),
+            narrate=cfg.llm_narrate_model if narration.narrative else None,
         )
 
     # ------------------------------------------------------------------
@@ -590,6 +678,7 @@ class RunRunner:
         error_code: str | None = None,
         error_message: str | None = None,
         analysis: Analysis | None = None,
+        report: Report | None = None,
     ) -> Run:
         try:
             return self.store.transition(
@@ -599,6 +688,7 @@ class RunRunner:
                 error_code=error_code,
                 error_message=error_message,
                 analysis=analysis,
+                report=report,
             )
         except StaleRunError:
             logger.warning("Couldn't finish the run: another worker has it")

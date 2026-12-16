@@ -356,6 +356,9 @@ def test_foreign_and_truncated_evidence_is_critical(settings):
     cut = validate(metrics, truncated)
 
     assert foreign.failures[0].details == ("f1: e1 isn't this run's",)
+    # The report shows metrics no finding cites: they are checked as well.
+    uncited = validate(metrics, findings=[])
+    assert uncited.failures[0].details == ("e1 isn't this run's",)
     assert cut.failures[0].details == ("f1: e1 is truncated",)
     assert not foreign.findings[0].validated and not cut.findings[0].validated
 

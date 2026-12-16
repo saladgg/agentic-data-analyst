@@ -347,3 +347,73 @@ def test_runs_need_an_api_key(agent_app, agent_client):
 
     assert agent_client.post(RUNS, json=OBJECTIVE).status_code == 401
     assert agent_client.get(RUNS).status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Reports (RPT-6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def reported(agent_client, fake_llm):
+    """The id of a completed run."""
+    fake_llm.sql = "SELECT name FROM products"
+    return agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+
+def test_a_report_in_each_format(agent_client, reported):
+    url = f"{RUNS}/{reported}/report"
+
+    report = agent_client.get(url).json()
+    markdown = agent_client.get(url, params={"format": "markdown"})
+    html = agent_client.get(url, params={"format": "html"})
+
+    assert report["metadata"]["run_id"] == reported
+    assert report["metadata"]["profile"] == "analyst"
+    assert markdown.headers["content-type"] == "text/markdown; charset=utf-8"
+    assert markdown.text.startswith("# Analysis report\n")
+    assert html.headers["content-type"] == "text/html; charset=utf-8"
+    assert html.text.startswith("<!doctype html>")
+    for response, extension in ((markdown, "md"), (html, "html")):
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="report-{reported}-analyst.{extension}"'
+        )
+    assert agent_client.get(url, params={"format": "pdf"}).status_code == 422
+
+
+def test_other_profiles_are_made_once_without_a_model(agent_client, reported, fake_llm):
+    url = f"{RUNS}/{reported}/report"
+    calls = len(fake_llm.sql_calls) + len(fake_llm.plan_calls)
+    executive = {"profile": "executive"}
+    missing = agent_client.get(url, params=executive)
+    assert (missing.status_code, missing.json()["code"]) == (404, "report_not_found")
+
+    first = agent_client.post(url)
+    second = agent_client.post(url, params=executive)
+
+    assert (first.status_code, second.status_code) == (201, 200)
+    assert (
+        first.json() == second.json() == agent_client.get(url, params=executive).json()
+    )
+    keys = [s["key"] for s in first.json()["sections"]]
+    assert keys == ["summary", "findings", "recommendations"]
+    assert len(fake_llm.sql_calls) + len(fake_llm.plan_calls) == calls
+    assert fake_llm.narrate_calls == []
+
+
+def test_no_report_before_a_run_completes(agent_client, agent_settings):
+    worker_mode(agent_settings)
+    url = f"{RUNS}/{agent_client.post(RUNS, json=OBJECTIVE).json()['id']}/report"
+
+    for response in (agent_client.get(url), agent_client.post(url)):
+        assert response.status_code == 404
+        assert response.json()["code"] == "report_not_found"
+
+
+def test_reports_of_other_clients_do_not_exist(agent_app, agent_client, reported):
+    as_client(agent_app, "intruder")
+    url = f"{RUNS}/{reported}/report"
+
+    for response in (agent_client.get(url), agent_client.post(url)):
+        assert response.status_code == 404
+        assert response.json()["code"] == "run_not_found"

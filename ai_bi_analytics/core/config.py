@@ -47,10 +47,10 @@ class Settings(BaseSettings):
         redis_socket_timeout_seconds (float): Redis connect/read timeout.
         llm_provider (str): Registered LLM provider name.
         openai_api_key (SecretStr | None): OpenAI API key.
-        llm_sql_model / llm_explain_model / llm_plan_model (str): Model
-            per task.
-        llm_sql_max_tokens / llm_explain_max_tokens / llm_plan_max_tokens
-            (int): Output cap per task.
+        llm_sql_model / llm_explain_model / llm_plan_model /
+            llm_narrate_model (str): Model per task.
+        llm_sql_max_tokens / llm_explain_max_tokens / llm_plan_max_tokens /
+            llm_narrate_max_tokens (int): Output cap per task.
         llm_timeout_seconds (float): Per-attempt LLM request timeout.
         llm_max_retries (int): Retries on transient LLM errors.
         schema_cache_ttl_seconds (int): How long an introspected query
@@ -214,6 +214,8 @@ class Settings(BaseSettings):
     llm_explain_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_EXPLAIN_MODEL")
     # The analysis planner (agent backlog PLAN-1).
     llm_plan_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_PLAN_MODEL")
+    # The report narrator (agent backlog RPT-3).
+    llm_narrate_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_NARRATE_MODEL")
     # SQL generation returns JSON with the query, the tables used and any
     # assumptions; 250 tokens (the old cap) cut off longer queries.
     llm_sql_max_tokens: int = Field(
@@ -224,6 +226,9 @@ class Settings(BaseSettings):
     )
     llm_plan_max_tokens: int = Field(
         default=1500, ge=256, le=16_000, alias="LLM_PLAN_MAX_TOKENS"
+    )
+    llm_narrate_max_tokens: int = Field(
+        default=1500, ge=256, le=16_000, alias="LLM_NARRATE_MAX_TOKENS"
     )
     llm_timeout_seconds: float = Field(
         default=20.0, gt=0, le=300, alias="LLM_TIMEOUT_SECONDS"
@@ -292,6 +297,10 @@ class Settings(BaseSettings):
         default=3600, ge=0, alias="AGENT_MAX_EVIDENCE_AGE_SECONDS"
     )
     # Longest evidence summary shown to the planner (EVD-3).
+    # A rendered report's size; tables shrink to fit it (RPT-4).
+    agent_max_report_bytes: int = Field(
+        default=200_000, ge=50_000, le=5_000_000, alias="AGENT_MAX_REPORT_BYTES"
+    )
     agent_summary_max_chars: int = Field(
         default=2_000, ge=200, le=20_000, alias="AGENT_SUMMARY_MAX_CHARS"
     )

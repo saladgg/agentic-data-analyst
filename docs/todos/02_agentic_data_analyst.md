@@ -56,6 +56,7 @@ almost nothing below it:
 | 2 | Tools, evidence, planner | L | A broad objective becomes a visible multi-step plan with stored evidence |
 | 3 | Deterministic analysis and validation | M–L | Exact period-over-period, share and rank findings, each traced to evidence |
 | 4 | Report generation | L | **First milestone:** an evidence-backed Markdown/HTML report and a Streamlit "Investigate" tab |
+| 4b | Web app | L | The same investigation in a Next.js app, with a URL per run. Streamlit is gone |
 | 5 | Human oversight | M | Clarifying questions, plan approval, spend approval |
 | 6 | Operational maturity | M | Crash recovery, retention, per-run cost, dashboards, nightly live agent eval |
 | 7 | MCP server | M | Claude Desktop / any MCP client can investigate through the same controls |
@@ -242,6 +243,7 @@ is the single source. It was moved there in BASE-2.
 | D-10 | `AGENT_ENABLED` flag, default off. One minor release per phase. 2.0.0 at the rename |
 | D-11 | Rename the product, repo and distribution. Keep the `ai_bi_analytics` import package |
 | D-12 | An MCP server. No MCP client for now |
+| D-13 | The UI is a Next.js (TypeScript) app that holds the API key on its server. It replaces Streamlit |
 
 ---
 

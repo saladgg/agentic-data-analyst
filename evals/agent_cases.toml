@@ -269,6 +269,7 @@ FROM customers c JOIN orders o ON o.customer_id = c.id
 JOIN order_items oi ON oi.order_id = o.id
 WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
 GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+ORDER BY 1, 2
 """]
 
 [[cases.evidence]]
@@ -288,6 +289,94 @@ metric = "pct_change"
 fact = "largest_decline_country_h2"
 segment = "country"
 value = "pct_change"
+
+[[cases.narratives]]
+summary = [
+  "Revenue fell most in Uganda: from July to December 2025 it changed by {{m:s3m1}}, from {{m:s2m9}} to {{m:s2m10}}.",
+]
+interpretation = [
+  "The comparison is between the first and the last month of the period, on completed orders only ({{e:E1}}). It says how far apart those months are, not how steady the decline was; the monthly table shows that.",
+]
+recommendations = [
+  { text = "Review Uganda first: no other country's revenue fell as far.", finding_ids = ["f1"] },
+]
+next_questions = ["Which product categories account for the change in Uganda?"]
+caveats = []
+
+[cases.report]
+narrative = "model"
+golden = "milestone_largest_decline.md"
+
+# --- The narrator's checks (EVAL-3). Each case replays the milestone run
+# --- with an answer that must be caught.
+[[cases]]
+id = "narrator_invents_a_number"
+extends = "milestone_largest_decline"
+report = { narrative = "template", rejected = ["number"], golden = "template_only.md" }
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}}, a loss of 4,325."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}}, more than eighty percent."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases]]
+id = "narrator_cites_a_foreign_metric_then_recovers"
+extends = "milestone_largest_decline"
+report = { narrative = "model", rejected = ["unknown_reference"] }
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s9m4}}."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}}."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases]]
+id = "narrator_claims_a_cause"
+extends = "milestone_largest_decline"
+report = { narrative = "model", warnings = ["causal_language"] }
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}} because of weaker demand."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases]]
+id = "narrator_misattributes_and_recommends_without_a_source"
+extends = "milestone_largest_decline"
+report = { narrative = "template", rejected = ["uncited_recommendation", "wrong_segment"] }
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}}."]
+interpretation = ["The decline is large."]
+recommendations = [{ text = "Invest more in Kenya.", finding_ids = [] }]
+next_questions = []
+caveats = []
+
+[[cases.narratives]]
+summary = ["Uganda's revenue changed by {{m:s3m1}}. In Kenya it changed by {{m:s2m10}}."]
+interpretation = ["The decline is large."]
+recommendations = []
+next_questions = []
+caveats = []
 
 # --- The fastest-growing category --------------------------------------------
 [[cases]]
@@ -416,6 +505,26 @@ metric = "total"
 fact = "tanzania_revenue_2025"
 value = "revenue"
 caveat = "missing_periods"
+
+# --- Leaving that gap out of the report is caught (EVAL-3) -------------------
+[[cases]]
+id = "narrator_drops_a_caveat_then_recovers"
+extends = "total_with_a_missing_month"
+report = { narrative = "model", rejected = ["missing_caveat"] }
+
+[[cases.narratives]]
+summary = ["Tanzania's revenue in 2025 was {{m:s2m2}}."]
+interpretation = ["This is the sum of the months with completed orders."]
+recommendations = []
+next_questions = []
+caveats = []
+
+[[cases.narratives]]
+summary = ["Tanzania's revenue in 2025 was {{m:s2m2}}."]
+interpretation = ["This is the sum of the months with completed orders."]
+recommendations = []
+next_questions = ["Were there no orders in the missing month, or is data missing?"]
+caveats = ["c1"]
 
 # --- The first query stops short of December: one targeted follow-up -----------
 [[cases]]

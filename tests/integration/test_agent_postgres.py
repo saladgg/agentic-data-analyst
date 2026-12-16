@@ -2,7 +2,7 @@
 Analysis-run storage on a real PostgreSQL (agent backlog RUN-2, RUN-3,
 RUN-5, EVD-1): the migrations, the agent role's privileges in both
 directions (invariant I-4), SKIP LOCKED claiming, insert-only plans,
-evidence, metrics and findings, and the audit log's run columns.
+evidence, metrics, findings and reports, and the audit log's run columns.
 
 Skipped unless these are set (CI sets them), e.g. against compose:
 
@@ -23,6 +23,7 @@ from decimal import Decimal
 import pytest
 from ai_bi_analytics.agent import migrate
 from ai_bi_analytics.agent.models import RunStatus, StepStatus, single_question_plan
+from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.service import assert_agent_role_is_safe
 from ai_bi_analytics.agent.store import Analysis, NewRun, RunStore, agent_tables
 from ai_bi_analytics.core.request_context import bind_run
@@ -34,6 +35,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from tests.metric_helpers import make_settings
+from tests.test_agent_store import make_report
 
 OWNER_URL = os.getenv("TEST_POSTGRES_OWNER_URL")
 AGENT_URL = os.getenv("TEST_POSTGRES_AGENT_URL")
@@ -63,7 +65,7 @@ def store(owner):
     with owner.begin() as conn:
         conn.execute(
             text(
-                f"TRUNCATE {SCHEMA}.findings, {SCHEMA}.metrics, "
+                f"TRUNCATE {SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
                 f"{SCHEMA}.evidence, {SCHEMA}.plans, "
                 f"{SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs"
             )
@@ -97,7 +99,7 @@ def test_migrations_match_the_store_tables(owner):
         diff = compare_metadata(context, agent_tables(SCHEMA).metadata)
 
     assert diff == []
-    assert migrate.current(owner, SCHEMA) == "0003_metrics_findings"
+    assert migrate.current(owner, SCHEMA) == "0004_reports"
 
 
 def test_agent_role_holds_run_state_only(owner):
@@ -145,13 +147,14 @@ def test_a_run_lifecycle_as_the_agent_role(store):
         output={"result": [{"country": "Kenya", "revenue": "1.50"}]},
     )
     run = store.transition(run, RunStatus.ANALYSING, "w1")
+    run = store.transition(run, RunStatus.REPORTING, "w1")
     run = store.transition(run, RunStatus.COMPLETED, "w1")
 
     assert run.plan == plan and run.usage.tokens == 15
     assert run.started_at is not None and run.started_at.tzinfo is not None
     (step,) = store.list_steps("acme", run.id)
     assert step.output == {"result": [{"country": "Kenya", "revenue": "1.50"}]}
-    assert len(store.list_events("acme", run.id)) == 8
+    assert len(store.list_events("acme", run.id)) == 9
     assert store.list_runs("other") == []
 
 
@@ -247,11 +250,17 @@ def test_what_a_run_found_is_insert_only_for_the_agent_role(store):
     )
     run = store.transition(run, RunStatus.EXECUTING, "w1")
     run = store.transition(run, RunStatus.ANALYSING, "w1")
-    store.transition(run, RunStatus.COMPLETED, "w1", analysis=Analysis((finding,), []))
+    run = store.transition(
+        run, RunStatus.REPORTING, "w1", analysis=Analysis((finding,), [])
+    )
+    report = make_report(run)
+    store.transition(run, RunStatus.COMPLETED, "w1", report=report)
+    assert store.get_report("acme", run.id, Profile.ANALYST) == report
+    assert store.add_report("acme", report) == (report, False)
     assert store.list_findings("acme", run.id) == [finding]
 
     # UPDATE hits the trigger; DELETE isn't even granted (agent_role.sql).
-    for table in ("plans", "evidence", "metrics", "findings"):
+    for table in ("plans", "evidence", "metrics", "findings", "reports"):
         for statement in (
             f"UPDATE {SCHEMA}.{table} SET client_id = 'intruder'",
             f"DELETE FROM {SCHEMA}.{table}",

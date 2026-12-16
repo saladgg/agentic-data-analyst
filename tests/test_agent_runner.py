@@ -6,6 +6,7 @@ and stops on cancellation, budget, deadline or a lost lease, including
 between two LLM calls of one step (invariant I-7).
 """
 
+import re
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -21,17 +22,22 @@ from ai_bi_analytics.agent.models import (
     StepStatus,
     single_question_plan,
 )
+from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.runner import trace_links
 from ai_bi_analytics.agent.store import NewRun
 from ai_bi_analytics.agent.tools import ToolError, ToolErrorCode
-from ai_bi_analytics.core.errors import LLMUnavailableError, RunStoppedError
+from ai_bi_analytics.core.errors import (
+    LLMUnavailableError,
+    ReportNotFoundError,
+    RunStoppedError,
+)
 from ai_bi_analytics.services.audit import AuditLog, audit_table
 from ai_bi_analytics.services.llm_client import LLMUsage
 from opentelemetry import propagate, trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from sqlalchemy import create_engine, select, update
 
-from tests.fakes import FakeProvider, plan_json
+from tests.fakes import FakeProvider, narrative_json, plan_json
 
 GOOD_SQL = "SELECT name FROM products"
 # Out of scope: the guard rejects it, and self-correction asks again.
@@ -130,6 +136,8 @@ def test_run_completes_through_the_query_pipeline(agent, fake_llm):
         "step_finished",
         "status",
         "validation",
+        "status",  # reporting
+        "report",
         "status",
     ]
 
@@ -875,3 +883,136 @@ def test_follow_ups_need_room(agent):
     configure(agent, agent_max_replans=2)
     agent.runner.deps.budget = replace(agent.runner.deps.budget, max_ask_data_calls=0)
     assert not agent.runner._may_follow_up(run)
+
+
+# ---------------------------------------------------------------------------
+# The report (RPT-3, RPT-4)
+# ---------------------------------------------------------------------------
+
+
+# Uganda's change is the finding: s2's third and fourth metrics or so; the
+# tests read its id from the prompt, as the narrator does.
+def narrative(prompt):
+    metric = re.search(r"\{\{m:\w+\}\}", prompt)[0]
+    caveats = re.findall(r"^  (c\d+): ", prompt, re.M)
+    return narrative_json(
+        summary=[f"The largest change is {metric} ({{{{e:E1}}}})."],
+        interpretation=["It stands out."],
+        caveats=caveats,
+    )
+
+
+@dataclass
+class NarratingProvider(FakeProvider):
+    """Rejects nothing: answers from the prompt, after ``bad`` answers."""
+
+    bad: int = 0
+
+    def complete(self, **kwargs):
+        if "report_narrative" in str(kwargs["response_format"]):
+            rejected = len(self.narrate_calls) < self.bad
+            answer = "not json" if rejected else narrative(kwargs["prompt"])
+            self.narratives = [answer]
+        return super().complete(**kwargs)
+
+
+def analysed(agent, provider):
+    """A claimed run whose plan gives the narrator a finding to write about."""
+    provider.plans = [change_plan()]
+    provider.sql = FULL
+    use_provider(agent, provider)
+    return claimed(agent)
+
+
+def report_of(agent, run):
+    return agent.store.get_report("acme", run.id, Profile.ANALYST)
+
+
+def test_the_narrators_prose_is_stored_and_charged(agent):
+    run = analysed(agent, NarratingProvider(bad=1))
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    meta = report_of(agent, run).metadata
+    assert (meta.narrative.source, meta.narrative.attempts) == ("model", 2)
+    assert meta.narrative.rejected == ("invalid_answer",)
+    assert meta.models.narrate == agent.runner.deps.cfg.llm_narrate_model
+    # Plan, SQL and both narrator calls, at 10 + 5 tokens each.
+    assert (meta.narrative.input_tokens, meta.narrative.output_tokens) == (20, 10)
+    assert (run.usage.input_tokens, run.usage.output_tokens) == (40, 20)
+
+
+def test_a_run_without_findings_asks_no_narrator(agent, fake_llm):
+    fake_llm.sql = GOOD_SQL
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert fake_llm.narrate_calls == []
+    assert report_of(agent, run).metadata.narrative.fallback_reason == "no_findings"
+
+
+def test_an_unavailable_narrator_costs_the_prose_not_the_run(agent):
+    class Down(FakeProvider):
+        def complete(self, **kwargs):
+            if "report_narrative" in str(kwargs["response_format"]):
+                raise LLMUnavailableError()
+            return super().complete(**kwargs)
+
+    run = agent.runner.execute(analysed(agent, Down()))
+
+    assert run.status is RunStatus.COMPLETED
+    narrative = report_of(agent, run).metadata.narrative
+    assert (narrative.source, narrative.fallback_reason) == (
+        "template",
+        "llm_unavailable",
+    )
+
+
+def test_a_budget_spent_on_the_prose_still_gets_a_report(agent):
+    """The numbers are paid for: only the prose is left out."""
+    provider = NarratingProvider(bad=2)
+    run = analysed(agent, provider)
+    # The planner's call, the step's, and one of the narrator's two.
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_tokens=45)
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert len(provider.narrate_calls) == 1
+    assert run.usage.tokens == 45
+    reason = report_of(agent, run).metadata.narrative.fallback_reason
+    assert reason == "budget_exhausted"
+
+
+def test_cancelling_while_the_report_is_written(agent):
+    provider = HookedProvider(hook_on=("report_narrative",))
+    run = analysed(agent, provider)
+    provider.narratives = ["not json", "not json"]
+    provider.hook = lambda: agent.store.request_cancel("acme", run.id)
+
+    done = agent.runner.execute(run)
+
+    assert done.status is RunStatus.CANCELLED
+    assert len(provider.narrate_calls) == 1  # not asked again
+    assert done.usage.input_tokens == 30  # what was spent is charged
+    with pytest.raises(ReportNotFoundError):
+        report_of(agent, run)
+
+
+def test_a_run_resumes_in_reporting(agent):
+    """A worker that died while writing: the next one only writes."""
+    provider = FakeProvider()
+    run = analysed(agent, provider)
+    complete = agent.runner._report
+    agent.runner._report = lambda run: run  # dies here
+    stopped = agent.runner.execute(run)
+    assert stopped.status is RunStatus.REPORTING
+    agent.runner._report = complete
+
+    done = agent.runner.execute(stopped)
+
+    assert done.status is RunStatus.COMPLETED
+    assert (len(provider.plan_calls), len(provider.sql_calls)) == (1, 1)
+    assert len(agent.store.list_findings("acme", run.id)) == 1
+    assert report_of(agent, run).metadata.run_id == run.id
