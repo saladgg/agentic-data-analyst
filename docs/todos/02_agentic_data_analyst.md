@@ -55,7 +55,7 @@ almost nothing below it:
 | 1 | Run foundation | L | `POST /api/v1/runs` answers one question asynchronously, durably, cancellably |
 | 2 | Tools, evidence, planner | L | A broad objective becomes a visible multi-step plan with stored evidence |
 | 3 | Deterministic analysis and validation | M–L | Exact period-over-period, share and rank findings, each traced to evidence |
-| 4 | Report generation | L | **First milestone:** an evidence-backed Markdown/HTML report and a Streamlit "Investigate" tab |
+| 4 | Report generation | L | **First milestone:** an evidence-backed Markdown/HTML report and an "Investigate" screen |
 | 4b | Web app | L | The same investigation in a Next.js app, with a URL per run. Streamlit is gone |
 | 5 | Human oversight | M | Clarifying questions, plan approval, spend approval |
 | 6 | Operational maturity | M | Crash recovery, retention, per-run cost, dashboards, nightly live agent eval |
@@ -117,7 +117,7 @@ and misses the constraints that actually shape the design (section 4).
 | OTLP spans and metrics, JSON logs | `core/telemetry.py`, `core/metrics.py` | **Extend**: run and step spans, `aibi.agent.*` metrics |
 | Startup safety checks | `core/startup_checks.py` | **Extend**: the agent role must not be able to read business tables |
 | Eval harness with replay | `evals/` | **Extend**: agent cases, per-task replay (G-13) |
-| Streamlit demo | `frontend/` | **Extend**: "Investigate" tab (UX-1) |
+| Streamlit demo | `frontend/` (removed in Phase 4b) | **Extend**: "Investigate" tab (UX-1), then **replace** with `web/` (D-13) |
 | Versioned API, one error shape, security headers | `main.py`, `core/http_hygiene.py` | **Reuse** for `/api/v1/runs` |
 
 ---
@@ -441,7 +441,7 @@ Adapted to the data (countries, not regions; pinned `as_of`):
 8. `GET /runs/{id}/report?format=markdown|html` returns a summary, a
    table, a Vega-Lite line chart, findings with evidence ids, method,
    assumptions, limitations and run metadata.
-9. The Streamlit "Investigate" tab shows the plan, live step status, the
+9. The "Investigate" screen shows the plan, live step status, the
    evidence behind each finding, and the report.
 
 The seed data (BASE-3) is built so the correct answer is known, which

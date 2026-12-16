@@ -16,6 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
 
 from ai_bi_analytics.agent.models import RunStatus
 from ai_bi_analytics.agent.report.models import Profile, Report
+from ai_bi_analytics.agent.report.phrases import plain, statement
 from ai_bi_analytics.agent.report.render import render_html, render_markdown
 from ai_bi_analytics.agent.service import (
     AgentServices,
@@ -45,6 +46,7 @@ from ai_bi_analytics.schemas.runs import (
     MetricOut,
     PlanHistoryResponse,
     PlanOut,
+    RunListItem,
     RunListResponse,
     RunResponse,
     StepListResponse,
@@ -72,7 +74,12 @@ IdempotencyKey = Annotated[
     "/runs",
     status_code=202,
     response_model=RunResponse,
-    responses={200: {"description": "A repeat of an earlier Idempotency-Key."}},
+    responses={
+        200: {
+            "model": RunResponse,
+            "description": "A repeat of an earlier Idempotency-Key.",
+        }
+    },
 )
 def create_run(
     payload: AnalysisRequest,
@@ -113,9 +120,19 @@ def list_runs(
     principal: Principal = Depends(verify_api_key),
     agent: AgentServices = Depends(get_agent),
 ) -> RunListResponse:
-    """The client's runs, newest first."""
+    """The client's runs, newest first, each with its main finding."""
     runs = agent.store.list_runs(principal.client_id, status=status, limit=limit)
-    return RunListResponse(runs=[RunResponse.from_run(r) for r in runs])
+    completed = [r.id for r in runs if r.status is RunStatus.COMPLETED]
+    found = agent.store.headlines(principal.client_id, completed)
+    headlines = {i: plain(statement(*finding)) for i, finding in found.items()}
+    return RunListResponse(
+        runs=[
+            RunListItem(
+                **RunResponse.from_run(r).model_dump(), headline=headlines.get(r.id)
+            )
+            for r in runs
+        ]
+    )
 
 
 @router.get("/runs/{run_id}", response_model=RunResponse)
@@ -257,7 +274,7 @@ def get_report(
     "/runs/{run_id}/report",
     status_code=201,
     response_model=Report,
-    responses={200: {"description": "That report already existed."}},
+    responses={200: {"model": Report, "description": "That report already existed."}},
 )
 def create_report(
     run_id: uuid.UUID,

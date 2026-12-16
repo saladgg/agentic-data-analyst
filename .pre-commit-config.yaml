@@ -13,11 +13,12 @@
 #     branch coverage gate, the Postgres integration suite and eval replay
 #     on a throwaway postgres:18 (Docker; skipped with a note without it),
 #     the wheel smoke test, and the dependency audit when uv.lock or
-#     pyproject.toml changed. Under a minute (two with the audit), so a
-#     push fails here instead of in CI.
+#     pyproject.toml changed, and the web app's checks when web/ changed.
+#     Under a minute (two with the audit), so a push fails here instead of
+#     in CI.
 #
-# Only CI's Docker image build and Trivy scan have no local hook (slow;
-# `make docker-build` builds the image).
+# CI's image builds, Trivy scans and browser tests have no local hook
+# (slow; `make docker-build` and `make web-e2e` run them).
 #
 # CI (.github/workflows/ci.yaml) stays the source of truth; these hooks are
 # the fast local feedback layer. Skip in an emergency with --no-verify.
@@ -37,7 +38,7 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
         args: ["--maxkb=500"]
-        exclude: '^uv\.lock$'
+        exclude: '^(uv\.lock|web/pnpm-lock\.yaml)$'
       - id: detect-private-key
       - id: mixed-line-ending
         args: ["--fix=lf"]
@@ -116,6 +117,15 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-push]
+
+      - id: web
+        name: web app (format, types, lint, tests, build)
+        # Only when the pushed commits touch it. Needs `make web-install`.
+        entry: make web-check
+        language: system
+        pass_filenames: false
+        files: ^web/
         stages: [pre-push]
 
       - id: wheel-smoke

@@ -19,7 +19,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 # Bump when a stored report's structure or content rules change.
-REPORT_VERSION = 1
+# 2: charts point at the findings' segments, and their values can be traced.
+REPORT_VERSION = 2
 
 
 class _Model(BaseModel):

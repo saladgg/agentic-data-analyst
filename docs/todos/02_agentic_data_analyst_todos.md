@@ -7,12 +7,12 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-16):** Phases 0 to 4 done (3 and 4 on
-> `feat/agent-exact-metrics`): the first milestone runs end to end.
+> **Status (2026-12-16):** Phases 0 to 4 released (v1.7.0), and
+> Phase 4b (the web app) done on `feat/web-app`.
 > **Two things need a funded OpenAI account** (design doc §9): BASE-1's
 > live-model numbers, and any live evaluation of the planner and the
-> narrator, including the first human narrative review. Phase 4b (a web
-> app in place of Streamlit) is next, starting with WEB-1. Supersedes the root-level
+> narrator, including the first human narrative review. Phase 5 is
+> next, starting with HITL-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -516,62 +516,100 @@ Added 2026-12-16. It ships before Phase 5 so that the oversight screens
 (UX-2) are built once, in the new app. Next.js with TypeScript; the
 reasons are in D-13.
 
-- [ ] **WEB-1 — Scaffold and toolchain.** (S) (D-13)
-  - [ ] `web/`: Next.js (App Router), strict TypeScript, pnpm with a
+- [x] **WEB-1 — Scaffold and toolchain.** (S) (D-13)
+  - [x] `web/`: Next.js (App Router), strict TypeScript, pnpm with a
     committed lockfile, Node pinned, ESLint and Prettier. Tailwind CSS and
-    shadcn/ui for components, light and dark themes.
-  - [ ] `make web-install`, `web-dev`, `web-check` (lint, types, tests,
+    shadcn/ui for components, light and dark themes. *Deviation:* no
+    shadcn/ui. The two screens need only native controls.
+  - [x] `make web-install`, `web-dev`, `web-check` (lint, types, tests,
     build). A CI job runs them, and `release-gate` requires it. Dependabot
     covers npm.
-- [ ] **WEB-2 — Typed API access, with the key on the server.** (M)
-  - [ ] Types generated from the API's OpenAPI schema. CI fails when they
+- [x] **WEB-2 — Typed API access, with the key on the server.** (M)
+  - [x] Types generated from the API's OpenAPI schema. CI fails when they
     are out of date.
-  - [ ] The browser calls only the app's own route handlers, which add
+  - [x] The browser calls only the app's own route handlers, which add
     `x-api-key`. A test asserts that the key is in no client bundle or
     response. Only the needed routes are forwarded, never an open proxy.
-  - [ ] State-changing handlers check the request's origin. Error bodies
+    *As built:* `server-only` fails a build that would bundle the config,
+    and a browser test reads every response.
+  - [x] State-changing handlers check the request's origin. Error bodies
     keep the API's message, code and request id.
-- [ ] **WEB-3 — Who may open the app.** (M)
-  - [ ] Whoever can open the app spends its API key's budget, so outside
+- [x] **WEB-3 — Who may open the app.** (M)
+  - [x] Whoever can open the app spends its API key's budget, so outside
     development it refuses to start without sign-in configured (OIDC, with
     Keycloak as the reference provider). Sessions are `HttpOnly` cookies.
-  - [ ] Document the limit: all users share one API client until per-user
-    identity arrives (the RBAC work in the root `todos.md`).
-- [ ] **WEB-4 — Ask.** (S)
-  - [ ] Parity with the Ask tab: the question, SQL, rows with cursor
+  - [x] Document the limit: all users share one API client until per-user
+    identity arrives (the RBAC work in the root `todos.md`). In
+    `docs/architecture.md`, "Web app", with two more limits: the provider
+    decides who may sign in, and a session can't be revoked early.
+  - [x] Checked against a real Keycloak 26.4 as well as the tests' fake
+    provider. Keycloak asks people to confirm signing out, because the app
+    doesn't keep the ID token that would let it skip that.
+- [x] **WEB-4 — Ask.** (S)
+  - [x] Parity with the Ask tab: the question, SQL, rows with cursor
     pagination, a chart, the explanation, assumptions, and the truncation
     notice.
-- [ ] **WEB-5 — Investigate.** (L)
-  - [ ] Parity with UX-1: submit with `as_of`, live plan and step status,
+- [x] **WEB-5 — Investigate.** (L)
+  - [x] Parity with UX-1: submit with `as_of`, live plan and step status,
     cancel, findings with their evidence, both report profiles, downloads.
-  - [ ] Each run has its own URL, so a reload or a shared link works, and
+  - [x] Each run has its own URL, so a reload or a shared link works, and
     there is a list of past runs. Streamlit has neither.
-  - [ ] The report is drawn from its JSON by typed components. Text from
+  - [x] The report is drawn from its JSON by typed components. Text from
     runs is only ever rendered as text (no `dangerouslySetInnerHTML`, I-8),
     and the hostile strings of RPT-5 are tested here too.
-  - [ ] Charts use the stored Vega-Lite specs with vega-embed, under a CSP
-    without `unsafe-eval`, and each has its table.
-- [ ] **WEB-6 — Tests and accessibility.** (M)
-  - [ ] Vitest and Testing Library for components, with a coverage gate.
-  - [ ] Playwright for the milestone scenario against the API with the
+  - [x] Charts use the stored Vega-Lite specs with vega-embed, under a CSP
+    without `unsafe-eval`, and each has its table. *Deviation:* Vega
+    directly. vega-embed injects a stylesheet, which the CSP refuses.
+  - [x] Added: any figure opens a panel with its exact value, how it was
+    computed, and the query and rows behind it.
+- [x] **WEB-6 — Tests and accessibility.** (M)
+  - [x] Vitest and Testing Library for components, with a coverage gate.
+  - [x] Playwright for the milestone scenario against the API with the
     replay provider, including cancel, a failed run and a narrow screen.
     Automated accessibility checks (axe, WCAG 2.2 AA) on every page.
-- [ ] **WEB-7 — Ship it.** (S)
-  - [ ] A non-root image, a `web` service in compose bound to 127.0.0.1
+- [x] **WEB-7 — Ship it.** (S)
+  - [x] A non-root image, a `web` service in compose bound to 127.0.0.1
     with a health check, and the image scanned and published like the
-    API's.
-- [ ] **WEB-8 — Remove Streamlit.** (S) Only once WEB-4 and WEB-5 have
+    API's. *Note:* the API's image isn't published anywhere, so neither is
+    this one; CI builds, smoke-tests and scans both.
+- [x] **WEB-8 — Remove Streamlit.** (S) Only once WEB-4 and WEB-5 have
   parity.
-  - [ ] Delete `frontend/`, `tests/test_frontend.py`, `make run_frontend`
+  - [x] Delete `frontend/`, `tests/test_frontend.py`, `make run_frontend`
     and the `frontend` dependency group (Streamlit, pandas, Plotly,
     requests), with their ruff, mypy and `.dockerignore` entries. Check
     first that nothing else uses pandas or requests.
-  - [ ] Update the README, `.env.example`, the docs and the design doc's
+  - [x] Update the README, `.env.example`, the docs and the design doc's
     mentions of the Streamlit tab.
+- [x] **WEB-9 — Put the answer first.** (M) WEB-4 and WEB-5 matched what
+  Streamlit did; this uses what the new app can do.
+  - [x] Report: the answer in large type with its chart under it, then
+    findings, interpretation and recommendations, then tables; scope,
+    method and evidence folded; an outline beside it. A next question
+    starts the next investigation.
+  - [x] Charts point at the segment the finding is about (the others are
+    grey, the same colour for a segment in every chart), name lines at
+    their ends when there is room, and any point or bar opens its source.
+  - [x] Ask: answers stay in a list, newest first; chart and table side by
+    side in the same order; a single number is shown as one; periods are a
+    line; "Investigate this further".
+  - [x] While a run works: each step's rows or figures as they come, marked
+    as not checked yet.
+  - [ ] A follow-up question that knows the previous answer. Needs the API
+    to take a conversation; not planned yet.
+- [x] **WEB-10 — What the pages needed from the API.** (S)
+  - [x] `GET /api/v1/catalogue`: the tables and columns the client may
+    query, and the example questions its access covers.
+  - [x] `headline` on each run in `GET /api/v1/runs`: its first finding in
+    one sentence. The list can be searched and filtered by it.
 
 **Exit:** the milestone scenario runs in compose through the web app, the
 API key never reaches the browser, and no Streamlit code or dependency is
 left.
+
+**Shown 2026-12-16:** in compose, with sign-in through Keycloak and
+recorded model answers: the milestone question, its progress, the report,
+and −83.3 % traced to −83.3333 % and its 18 rows. Not yet shown: the same
+with a live model.
 
 ---
 

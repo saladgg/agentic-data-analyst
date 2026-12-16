@@ -29,9 +29,8 @@ WORKDIR /app
 # Copy only the files needed for dependency resolution/install
 COPY pyproject.toml uv.lock ./
 
-# Install ONLY the API's runtime dependencies: no dev tools, and not the
-# Streamlit demo's `frontend` group. uv (pinned by digest, matching CI) is
-# bind-mounted from its official image for this step only, so it never
+# Install ONLY the API's runtime dependencies, no dev tools. uv (pinned by
+# digest, matching CI) is bind-mounted from its official image for this step only, so it never
 # ships; the app doesn't need it, and the binary's bundled Rust crates
 # carry their own CVEs.
 RUN --mount=from=ghcr.io/astral-sh/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82,source=/uv,target=/bin/uv \

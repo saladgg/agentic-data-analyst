@@ -1,0 +1,20 @@
+# Refuse packages published less than a day ago: most malicious releases
+# are caught within hours.
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+# Only for a security release that can't wait a day; remove it afterwards.
+# Next.js 16.5.2 (2026-12-15) fixes GHSA-88fg-wmqf-r2vf, GHSA-7v27-pfr2-q832
+# and others.
+minimumReleaseAgeExclude:
+  - next@16.5.2
+  - eslint-config-next@16.5.2
+  - "@next/eslint-plugin-next@16.5.2"
+  - "@next/env@16.5.2"
+  - "@next/swc-darwin-arm64@16.5.2"
+  - "@next/swc-darwin-x64@16.5.2"
+  - "@next/swc-linux-arm64-gnu@16.5.2"
+  - "@next/swc-linux-arm64-musl@16.5.2"
+  - "@next/swc-linux-x64-gnu@16.5.2"
+  - "@next/swc-linux-x64-musl@16.5.2"
+  - "@next/swc-win32-arm64-msvc@16.5.2"
+  - "@next/swc-win32-x64-msvc@16.5.2"

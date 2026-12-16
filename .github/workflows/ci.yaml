@@ -146,6 +146,131 @@ jobs:
         # The same script as the pre-push hook (scripts/wheel-smoke.sh).
         run: make wheel-smoke
 
+  web:
+    name: Web app checks & browser tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pwd
+          POSTGRES_DB: ai_bi_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U test_user -d ai_bi_db"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.10.9"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          make install-dev
+          make web-install
+
+      - name: Dependency vulnerability audit
+        run: make web-audit
+
+      - name: Format, types, lint, unit tests and build
+        # Includes whether the types match web/openapi.json; the Python
+        # tests check that file against the API.
+        run: make web-check
+
+      - name: Browser tests (real API with recorded answers, Postgres)
+        env:
+          EVAL_DATABASE_URL: postgresql+psycopg2://test_user:test_pwd@localhost:5432/ai_bi_db
+        run: make web-e2e
+
+      - name: Keep the failed browser tests' traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web-docker-build:
+    name: Web image build & scan
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Compute apk cache-bust date
+        id: apk-cache-bust
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: web
+          build-args: |
+            APK_CACHE_BUST=${{ steps.apk-cache-bust.outputs.date }}
+          push: false
+          load: true
+          tags: ai-bi-web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Smoke test the image (healthy, non-root, refuses without sign-in)
+        run: |
+          docker run -d --name smoke -e ENV=development -e API_KEY=ci-smoke-key ai-bi-web:ci
+          status=starting
+          for _ in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
+            [ "$status" = healthy ] && break
+            sleep 2
+          done
+          docker logs smoke
+          [ "$status" = healthy ]
+          [ "$(docker exec smoke id -u)" = "10001" ]
+          if timeout 30 docker run --rm -e ENV=production -e API_KEY=k ai-bi-web:ci > refused.txt 2>&1; then
+            echo "::error::The app started in production without sign-in."
+            exit 1
+          fi
+          grep "Refusing to start" refused.txt
+
+      - name: Scan image for vulnerabilities (Trivy)
+        # The same gate as the API's image, below.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ai-bi-web:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          scanners: vuln
+          version: v0.72.0
+
   docker-build:
     name: Docker image build & scan
     runs-on: ubuntu-latest
@@ -255,7 +380,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       SHA: ${{ github.sha }}
-      REQUIRED: "Lint, audit & test|Docker image build & scan|Secret scan (gitleaks)"
+      REQUIRED: "Lint, audit & test|Web app checks & browser tests|Web image build & scan|Docker image build & scan|Secret scan (gitleaks)"
     steps:
       - name: Require the merged PR's checks to have passed
         shell: bash

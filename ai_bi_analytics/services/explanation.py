@@ -23,6 +23,7 @@ Rules:
 - Only explain what is present in the results.
 - Do not invent data.
 - Keep explanation concise and factual.
+- Write plain text: no Markdown, no headings.
 """
 
 

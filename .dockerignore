@@ -32,7 +32,7 @@ todos.md
 # Not needed by the API image
 tests/
 docs/
-frontend/
+web/
 example/
 evals/
 eval-report.json

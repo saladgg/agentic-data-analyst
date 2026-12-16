@@ -20,7 +20,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ai_bi_analytics.api.routes import health, query, runs
+from ai_bi_analytics.api.routes import catalogue, health, query, runs
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings, get_settings
 from ai_bi_analytics.core.errors import AppError, DependencyUnavailableError
@@ -135,6 +135,7 @@ def create_app(
     app.add_middleware(SecurityHeadersMiddleware, hsts_max_age=cfg.hsts_max_age)
 
     app.include_router(query.router, prefix=API_V1)
+    app.include_router(catalogue.router, prefix=API_V1)
     # The unversioned paths keep working for existing clients, marked
     # deprecated and left out of the schema (audit FEAT-6).
     app.include_router(

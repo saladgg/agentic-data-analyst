@@ -1,5 +1,5 @@
-# Local stack: api + worker + postgres + redis (+ a one-shot migrate). Credentials below are for local
-# development only. Every published port is bound to 127.0.0.1, so nothing
+# Local stack: web + api + worker + postgres + redis (+ a one-shot
+# migrate). Credentials below are for local development only. Every published port is bound to 127.0.0.1, so nothing
 # is reachable from other machines. For live-reload development, see
 # docker-compose.dev.yml (`make docker-up-dev`).
 
@@ -42,6 +42,30 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  # The web app (web/), on http://localhost:3000. It holds an API key, so
+  # with any other ENV than development it only starts with sign-in set up
+  # (OIDC_* in .env).
+  web:
+    build: web
+    container_name: ai_bi_web
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      ENV: ${ENV:-development}
+      API_BASE_URL: http://api:8000
+      # A client key of the API: WEB_API_KEY, or the single API_KEY.
+      API_KEY: ${WEB_API_KEY:-${API_KEY:-}}
+      WEB_BASE_URL: ${WEB_BASE_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_HOURS: ${SESSION_HOURS:-}
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   # Executes analysis runs (python -m ai_bi_analytics.agent.worker).
