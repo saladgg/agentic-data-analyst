@@ -1,5 +1,6 @@
 """
-Request and response schemas for analysis runs (agent backlog RUN-7).
+Request and response schemas for analysis runs (agent backlog RUN-7,
+RUN-9).
 """
 
 from datetime import date, datetime
@@ -7,7 +8,16 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from ai_bi_analytics.agent.models import Run, RunEvent, RunStatus, Step, StepStatus
+from ai_bi_analytics.agent.models import (
+    Evidence,
+    PlanStep,
+    PlanVersion,
+    Run,
+    RunEvent,
+    RunStatus,
+    Step,
+    StepStatus,
+)
 from ai_bi_analytics.core.config import get_settings
 from ai_bi_analytics.schemas.query import clean_user_text
 
@@ -57,6 +67,16 @@ class PlanStepOut(BaseModel):
     id: str
     tool: str
     input: dict[str, Any]
+    depends_on: list[str] = Field(description="Steps that run first.")
+
+    @classmethod
+    def from_step(cls, step: PlanStep) -> "PlanStepOut":
+        return cls(
+            id=step.id,
+            tool=step.tool,
+            input=step.input,
+            depends_on=list(step.depends_on),
+        )
 
 
 class RunResponse(BaseModel):
@@ -78,7 +98,19 @@ class RunResponse(BaseModel):
     )
     usage: RunUsageOut
     plan: list[PlanStepOut] | None = Field(
-        description="The steps the run will take; null until it is planned."
+        description=(
+            "The current plan's steps; null until the run is planned. "
+            "GET /runs/{id}/plan has the full plan and earlier versions."
+        )
+    )
+    plan_version: int = Field(
+        description="1 for the first plan, +1 per re-plan; 0 before planning."
+    )
+    limitation: str | None = Field(
+        description=(
+            "What the data can't answer, as the planner judged it. A "
+            "completed run with no steps has only this."
+        )
     )
 
     @classmethod
@@ -101,11 +133,11 @@ class RunResponse(BaseModel):
                 ask_data_calls=run.usage.ask_data_calls,
                 steps_completed=run.usage.steps_completed,
             ),
-            plan=[
-                PlanStepOut(id=s.id, tool=s.tool, input=s.input) for s in run.plan.steps
-            ]
+            plan=[PlanStepOut.from_step(s) for s in run.plan.steps]
             if run.plan
             else None,
+            plan_version=run.plan_version,
+            limitation=run.plan.limitation if run.plan else None,
         )
 
 
@@ -123,8 +155,9 @@ class StepOut(BaseModel):
     finished_at: datetime | None
     output: dict[str, Any] | None = Field(
         description=(
-            "ask_data: the query result (sql, result, row_count, truncated, "
-            "assumptions, source)."
+            "The tool's output. ask_data: the evidence id, the SQL that ran, "
+            "row count, columns and their roles; the rows are at "
+            "GET /runs/{id}/evidence/{evidence_id}."
         )
     )
     error: RunErrorOut | None
@@ -170,3 +203,103 @@ class EventOut(BaseModel):
 class EventListResponse(BaseModel):
     events: list[EventOut]
     next_after: int = Field(description="Pass as ?after= to get only newer events.")
+
+
+class PlanOut(BaseModel):
+    version: int
+    created_at: datetime
+    reason: str | None = Field(
+        description="Why this plan replaced the previous one (re-plans only)."
+    )
+    objective_restated: str
+    assumptions: list[str]
+    limitation: str | None
+    steps: list[PlanStepOut]
+
+    @classmethod
+    def from_version(cls, version: PlanVersion) -> "PlanOut":
+        plan = version.plan
+        return cls(
+            version=version.version,
+            created_at=version.created_at,
+            reason=version.reason,
+            objective_restated=plan.objective_restated,
+            assumptions=list(plan.assumptions),
+            limitation=plan.limitation,
+            steps=[PlanStepOut.from_step(s) for s in plan.steps],
+        )
+
+
+class PlanHistoryResponse(BaseModel):
+    current: PlanOut | None = Field(description="Null until the run is planned.")
+    superseded: list[PlanOut] = Field(description="Earlier plans, oldest first.")
+
+
+class ColumnOut(BaseModel):
+    name: str
+    type: str = Field(description="number, text, date, boolean or null.")
+
+
+class EvidenceOut(BaseModel):
+    """Where one query result came from (the rows are fetched separately)."""
+
+    id: str
+    step_id: str
+    question: str = Field(description="The question as asked (after any rephrase).")
+    sql: str = Field(description="The SQL that ran, with the client's row filters.")
+    assumptions: list[str]
+    columns: list[ColumnOut]
+    roles: dict[str, str] = Field(
+        description="The column playing each expected role (period, segment, measure)."
+    )
+    row_count: int
+    truncated: bool
+    source: str = Field(description="llm (run for this step) or cache.")
+    executed_at: datetime = Field(description="When the query ran.")
+    scope_fingerprint: str
+    context_fingerprint: str
+    sql_model: str | None
+    size_bytes: int
+    created_at: datetime
+
+    @classmethod
+    def fields_from(cls, evidence: Evidence) -> dict[str, Any]:
+        return {
+            "id": evidence.id,
+            "step_id": evidence.step_id,
+            "question": evidence.question,
+            "sql": evidence.sql,
+            "assumptions": list(evidence.assumptions),
+            "columns": [ColumnOut(name=c.name, type=c.type) for c in evidence.columns],
+            "roles": evidence.roles,
+            "row_count": evidence.row_count,
+            "truncated": evidence.truncated,
+            "source": evidence.source,
+            "executed_at": evidence.executed_at,
+            "scope_fingerprint": evidence.scope_fingerprint,
+            "context_fingerprint": evidence.context_fingerprint,
+            "sql_model": evidence.sql_model,
+            "size_bytes": evidence.size_bytes,
+            "created_at": evidence.created_at,
+        }
+
+    @classmethod
+    def from_evidence(cls, evidence: Evidence) -> "EvidenceOut":
+        return cls(**cls.fields_from(evidence))
+
+
+class EvidenceListResponse(BaseModel):
+    evidence: list[EvidenceOut]
+
+
+class EvidenceDetail(EvidenceOut):
+    rows: list[dict[str, Any]] = Field(
+        description=(
+            "The result. Exact numbers are decimal strings and dates ISO "
+            "strings; `columns` gives each column's type."
+        )
+    )
+
+    @classmethod
+    def from_evidence(cls, evidence: Evidence) -> "EvidenceDetail":
+        return cls(**cls.fields_from(evidence), rows=list(evidence.rows))

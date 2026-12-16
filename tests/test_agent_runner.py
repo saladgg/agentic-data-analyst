@@ -1,65 +1,88 @@
 """
-The run executor (agent backlog RUN-1, RUN-4 to RUN-6, RUN-8): a run
-goes through the real query pipeline (fake LLM, SQLite), and stops on
-cancellation, budget, deadline or a lost lease, including between two LLM
-calls of one step (invariant I-7).
+The run executor (agent backlog RUN-1, RUN-4 to RUN-6, RUN-8, PLAN-4): a
+run is planned, then goes through the real query pipeline (fake LLM,
+SQLite), re-plans when a step fails in a way another question may avoid,
+and stops on cancellation, budget, deadline or a lost lease, including
+between two LLM calls of one step (invariant I-7).
 """
 
+import threading
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 from ai_bi_analytics.agent.budget import GuardedProvider, RunBudget
-from ai_bi_analytics.agent.models import RunStatus, RunUsage, StepStatus
-from ai_bi_analytics.agent.runner import public_error, trace_links
-from ai_bi_analytics.agent.store import NewRun
-from ai_bi_analytics.core.errors import (
-    DependencyUnavailableError,
-    QueryTimeoutError,
-    RunStoppedError,
+from ai_bi_analytics.agent.models import (
+    Plan,
+    PlanStep,
+    RunStatus,
+    RunUsage,
+    StepStatus,
+    single_question_plan,
 )
+from ai_bi_analytics.agent.runner import trace_links
+from ai_bi_analytics.agent.store import NewRun
+from ai_bi_analytics.agent.tools import ToolError, ToolErrorCode
+from ai_bi_analytics.core.errors import LLMUnavailableError, RunStoppedError
 from ai_bi_analytics.services.audit import AuditLog, audit_table
 from ai_bi_analytics.services.llm_client import LLMUsage
 from opentelemetry import propagate, trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
-from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, select, update
-from sqlalchemy.exc import OperationalError
 
-from tests.fakes import FakeProvider
+from tests.fakes import FakeProvider, plan_json
 
 GOOD_SQL = "SELECT name FROM products"
 # Out of scope: the guard rejects it, and self-correction asks again.
 BAD_SQL = "SELECT * FROM secret_table"
+OBJECTIVE = "Which products do we sell?"
 
 
 @dataclass
 class HookedProvider(FakeProvider):
-    """A FakeProvider that runs ``hook`` after each answer."""
+    """
+    A FakeProvider whose SQL answers come from ``answers`` in turn, and
+    that runs ``hook`` after each answer to a request named in ``hook_on``.
+    """
 
     hook: Any = None
+    hook_on: tuple[str, ...] = ("sql_query",)
     answers: list[str] = field(default_factory=list)
 
     def complete(self, **kwargs):
-        if self.answers:
+        response_format = kwargs.get("response_format")
+        name = response_format.name if response_format else None
+        if self.answers and name == "sql_query":
             self.sql = self.answers.pop(0)
         completion = super().complete(**kwargs)
-        if self.hook is not None:
+        if self.hook is not None and name in self.hook_on:
             self.hook()
         return completion
 
 
-def claimed(agent, objective="Which products do we sell?"):
+def claimed(agent, objective=OBJECTIVE):
     run, _ = agent.store.create_run(
         NewRun("acme", objective, date(2025, 12, 31)), max_active=10
     )
     return agent.store.claim(agent.runner.owner, run_id=run.id)
 
 
+def planned(agent, plan=None):
+    """A claimed run with a saved plan, still in planning."""
+    run = claimed(agent)
+    owner = agent.runner.owner
+    run = agent.store.transition(run, RunStatus.PLANNING, owner)
+    return agent.store.save_plan(run, plan or single_question_plan(OBJECTIVE), owner)
+
+
 def use_provider(agent, provider):
     agent.runner.deps.llm.provider = provider
     return provider
+
+
+def configure(agent, **settings):
+    agent.runner.deps.cfg = agent.runner.deps.cfg.model_copy(update=settings)
 
 
 def steal_lease(agent, run):
@@ -70,6 +93,11 @@ def steal_lease(agent, run):
         )
 
 
+# ---------------------------------------------------------------------------
+# Planning and execution
+# ---------------------------------------------------------------------------
+
+
 def test_run_completes_through_the_query_pipeline(agent, fake_llm):
     fake_llm.sql = GOOD_SQL
 
@@ -77,15 +105,21 @@ def test_run_completes_through_the_query_pipeline(agent, fake_llm):
 
     assert run.status is RunStatus.COMPLETED
     assert run.lease_owner is None
-    assert run.usage == RunUsage(10, 5, ask_data_calls=1, steps_completed=1)
-    assert len(fake_llm.sql_calls) == 1
+    # The planner's call and the step's.
+    assert run.usage == RunUsage(20, 10, ask_data_calls=1, steps_completed=1)
+    assert (len(fake_llm.plan_calls), len(fake_llm.sql_calls)) == (1, 1)
     assert fake_llm.explain_calls == []  # ask_data never asks for prose
+    assert (run.plan_version, run.replans) == (1, 0)
     (step,) = agent.store.list_steps("acme", run.id)
     assert step.status is StepStatus.COMPLETED
     assert step.output["sql"].startswith("SELECT")
     assert step.output["source"] == "llm"
-    assert {"result", "row_count", "truncated", "assumptions"} <= set(step.output)
-    assert "explanation" not in step.output
+    assert "result" not in step.output  # the rows are evidence
+    (evidence,) = agent.store.list_evidence("acme", run.id)
+    assert evidence.id == step.output["evidence_id"]
+    assert evidence.step_id == "s1" and evidence.sql == step.output["sql"]
+    stored = agent.store.get_evidence("acme", run.id, evidence.id)
+    assert len(stored.rows) == evidence.row_count == step.output["row_count"]
     types = [e.type for e in agent.store.list_events("acme", run.id)]
     assert types == [
         "status",
@@ -96,6 +130,20 @@ def test_run_completes_through_the_query_pipeline(agent, fake_llm):
         "step_finished",
         "status",
     ]
+
+
+def test_the_planner_sees_scope_glossary_and_tools(agent, fake_llm):
+    fake_llm.sql = GOOD_SQL
+
+    agent.runner.execute(claimed(agent))
+
+    (call,) = fake_llm.plan_calls
+    prompt = call["prompt"]
+    assert f"<objective>\n{OBJECTIVE}\n</objective>" in prompt
+    assert "<scope>" in prompt and "products" in prompt
+    assert "ask_data" in prompt and "describe_scope" in prompt
+    assert "2025-12-31" in prompt
+    assert call["response_format"].name == "analysis_plan"
 
 
 def test_each_query_is_audited_with_the_run_and_step(agent, fake_llm, tmp_path):
@@ -115,6 +163,237 @@ def test_each_query_is_audited_with_the_run_and_step(agent, fake_llm, tmp_path):
     engine.dispose()
 
 
+def test_a_limitation_without_steps_completes(agent, fake_llm):
+    fake_llm.plans = [plan_json(limitation="There is no marketing data.")]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED
+    assert run.plan.steps == ()
+    assert run.plan.limitation == "There is no marketing data."
+    assert agent.store.list_steps("acme", run.id) == []
+    assert fake_llm.sql_calls == []
+
+
+def test_steps_run_in_dependency_order(agent, fake_llm):
+    fake_llm.sql = GOOD_SQL
+    fake_llm.plans = [
+        plan_json(
+            {"id": "a", "question": "Which products?", "depends_on": ["b"]},
+            {"id": "b", "tool": "describe_scope"},
+        )
+    ]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED
+    # Renumbered s1, s2 in plan order; s2 (describe_scope) runs first.
+    assert run.plan.steps[0].depends_on == ("s2",)
+    steps = agent.store.list_steps("acme", run.id)
+    assert [(s.step_id, s.tool) for s in steps] == [
+        ("s2", "describe_scope"),
+        ("s1", "ask_data"),
+    ]
+    assert "products" in steps[0].output["description"]
+
+
+def test_an_unusable_plan_fails_the_run(agent, fake_llm):
+    fake_llm.plans = ["not json", "still not json"]
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "plan_invalid")
+    assert run.error_message == (
+        "The planner couldn't produce a valid plan: the answer wasn't a JSON object."
+    )
+    # The re-prompt shows the model its answer and why it was rejected.
+    assert "<previous_plan>" in fake_llm.plan_calls[1]["prompt"]
+    assert run.usage.tokens == 30  # both planner calls are charged
+    assert run.plan is None
+    assert agent.store.list_plans("acme", run.id) == []
+
+
+def test_a_plan_over_the_budget_is_rejected(agent, fake_llm):
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_ask_data_calls=0)
+    agent.runner.deps.planner = replace(
+        agent.runner.deps.planner, budget=agent.runner.deps.budget
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "plan_invalid")
+    assert "ask_data" in run.error_message
+    assert len(fake_llm.plan_calls) == 2
+    assert fake_llm.sql_calls == []
+
+
+def test_an_unavailable_planner_fails_the_run(agent):
+    class Down(FakeProvider):
+        def complete(self, **kwargs):
+            raise LLMUnavailableError()
+
+    use_provider(agent, Down())
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "plan_invalid")
+    assert run.error_message.startswith("The planner couldn't produce a plan: ")
+    assert run.usage.tokens == 0
+
+
+# ---------------------------------------------------------------------------
+# Re-planning
+# ---------------------------------------------------------------------------
+
+
+def test_a_failing_query_without_replans_fails_the_run(agent, fake_llm):
+    configure(agent, agent_max_replans=0)
+    fake_llm.sql = BAD_SQL
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "tool_failed")
+    # The guard's client-safe message, as /api/v1/query would return it.
+    assert run.error_message == "Step s1 failed: Unknown table 'secret_table'."
+    (step,) = agent.store.list_steps("acme", run.id)
+    assert (step.status, step.error_code) == (StepStatus.FAILED, "unsafe_sql")
+    assert step.input_tokens == 20  # both attempts
+
+
+def test_replanning_is_bounded(agent, fake_llm):
+    fake_llm.sql = BAD_SQL
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "tool_failed")
+    assert run.error_message == "Step s3 failed: Unknown table 'secret_table'."
+    assert (run.plan_version, run.replans) == (3, 2)  # AGENT_MAX_REPLANS
+    steps = agent.store.list_steps("acme", run.id)
+    assert [(s.step_id, s.error_code) for s in steps] == [
+        ("s1", "unsafe_sql"),
+        ("s2", "unsafe_sql"),
+        ("s3", "unsafe_sql"),
+    ]
+    statuses = [
+        e.payload["to"]
+        for e in agent.store.list_events("acme", run.id)
+        if e.type == "status"
+    ]
+    assert statuses.count("replanning") == 2
+
+
+def test_a_replan_recovers_from_a_failed_step(agent):
+    provider = use_provider(agent, HookedProvider(answers=[BAD_SQL, BAD_SQL, GOOD_SQL]))
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED
+    assert (run.plan_version, run.replans) == (2, 1)
+    first, second = agent.store.list_plans("acme", run.id)
+    assert first.reason is None
+    assert "unsafe_sql" in second.reason and "secret_table" in second.reason
+    assert [s.id for s in second.plan.steps] == ["s2"]
+    # The re-plan saw the failure, as data.
+    assert "<failed_step>" in provider.plan_calls[1]["prompt"]
+    steps = agent.store.list_steps("acme", run.id)
+    assert [(s.step_id, s.status) for s in steps] == [
+        ("s1", StepStatus.FAILED),
+        ("s2", StepStatus.COMPLETED),
+    ]
+
+
+def test_a_replan_sees_the_evidence_so_far(agent):
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            answers=[GOOD_SQL, BAD_SQL, BAD_SQL, GOOD_SQL],
+            plans=[
+                plan_json(
+                    {"question": "Which products exist?"},
+                    {"question": "Which secret things exist?"},
+                ),
+                plan_json(
+                    {
+                        "id": "n1",
+                        "question": "Which simpler things?",
+                        "depends_on": ["s1"],
+                    }
+                ),
+            ],
+        ),
+    )
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert run.status is RunStatus.COMPLETED
+    prompt = provider.plan_calls[1]["prompt"]
+    assert "<evidence>" in prompt and "Which products exist?" in prompt
+    # The new step keeps its reference to the completed s1, and is s3.
+    (step,) = run.plan.steps
+    assert (step.id, step.depends_on) == ("s3", ("s1",))
+    assert len(agent.store.list_evidence("acme", run.id)) == 2
+
+
+def test_a_tool_error_replanning_cannot_fix_fails_the_run(agent, monkeypatch):
+    def unavailable(args, ctx):
+        raise ToolError(ToolErrorCode.LLM_UNAVAILABLE, "The model is unavailable.")
+
+    monkeypatch.setattr(agent.runner.deps.registry.get("ask_data"), "run", unavailable)
+
+    run = agent.runner.execute(claimed(agent))
+
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "tool_failed")
+    assert run.error_message == "Step s1 failed: The model is unavailable."
+    assert run.replans == 0
+
+
+def _replanning(agent, fake_llm):
+    """A run whose first plan's s1 failed, now replanning."""
+    run = planned(agent)
+    owner = agent.runner.owner
+    run = agent.store.transition(run, RunStatus.EXECUTING, owner)
+    step = run.plan.steps[0]
+    agent.store.start_step(run, step, 0, owner)
+    run = agent.store.finish_step(
+        run,
+        step,
+        owner,
+        status=StepStatus.FAILED,
+        input_tokens=1,
+        output_tokens=1,
+        error_code="query_failed",
+        error_message="The query failed.",
+    )
+    fake_llm.sql = GOOD_SQL
+    return agent.store.transition(run, RunStatus.REPLANNING, owner)
+
+
+def test_a_run_resumed_while_replanning_plans_again(agent, fake_llm):
+    run = _replanning(agent, fake_llm)
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert len(fake_llm.plan_calls) == 1 and run.plan_version == 2
+    assert run.plan.steps[0].id == "s2"
+
+
+def test_a_run_resumed_after_its_replan_was_saved_does_not_plan_again(agent, fake_llm):
+    run = _replanning(agent, fake_llm)
+    replan = Plan((PlanStep("s2", "ask_data", {"question": OBJECTIVE}),))
+    run = agent.store.save_plan(run, replan, agent.runner.owner, reason="s1 failed")
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.COMPLETED
+    assert fake_llm.plan_calls == [] and run.plan_version == 2
+
+
+# ---------------------------------------------------------------------------
+# Stopping
+# ---------------------------------------------------------------------------
+
+
 def test_cancel_before_a_step_makes_no_llm_call(agent, fake_llm):
     run = claimed(agent)
     agent.store.request_cancel("acme", run.id)
@@ -124,6 +403,24 @@ def test_cancel_before_a_step_makes_no_llm_call(agent, fake_llm):
     assert run.status is RunStatus.CANCELLED
     assert run.error_code is None and run.error_message == "The run was cancelled."
     assert fake_llm.calls == []
+
+
+def test_cancel_between_planner_calls(agent):
+    run = claimed(agent)
+    provider = use_provider(
+        agent,
+        HookedProvider(
+            plans=["not json", plan_json({"question": OBJECTIVE})],
+            hook=lambda: agent.store.request_cancel("acme", run.id),
+            hook_on=("analysis_plan",),
+        ),
+    )
+
+    run = agent.runner.execute(run)
+
+    assert run.status is RunStatus.CANCELLED
+    assert len(provider.plan_calls) == 1
+    assert run.usage.tokens == 15  # the call that was made is charged
 
 
 def test_cancel_between_llm_calls_of_one_step(agent):
@@ -139,23 +436,30 @@ def test_cancel_between_llm_calls_of_one_step(agent):
     run = agent.runner.execute(run)
 
     assert run.status is RunStatus.CANCELLED
-    assert len(provider.calls) == 1  # the self-correction call never happened
+    assert len(provider.sql_calls) == 1  # the self-correction never happened
     (step,) = agent.store.list_steps("acme", run.id)
     assert (step.status, step.error_code) == (StepStatus.FAILED, "cancelled")
-    assert run.usage.tokens == 15  # the first call's tokens are still charged
+    assert run.usage.tokens == 30  # the plan's and the first attempt's
 
 
 def test_token_budget_stops_the_run_between_llm_calls(agent):
-    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_tokens=1000)
+    agent.runner.deps.budget = replace(agent.runner.deps.budget, max_tokens=2000)
+    agent.runner.deps.planner = replace(
+        agent.runner.deps.planner,
+        budget=agent.runner.deps.budget,
+        ask_data_token_estimate=100,
+    )
     provider = use_provider(
         agent,
-        HookedProvider(answers=[BAD_SQL, GOOD_SQL], usage=LLMUsage(2000, 0)),
+        HookedProvider(answers=[BAD_SQL, GOOD_SQL], usage=LLMUsage(1000, 0)),
     )
 
     run = agent.runner.execute(claimed(agent))
 
     assert (run.status, run.error_code) == (RunStatus.FAILED, "budget_exhausted")
-    assert len(provider.calls) == 1
+    # The plan (1000) and the first attempt (1000) leave too little.
+    assert len(provider.sql_calls) == 1
+    assert run.usage.tokens == 2000
 
 
 def test_deadline_stops_the_run(agent, fake_llm):
@@ -170,31 +474,41 @@ def test_deadline_stops_the_run(agent, fake_llm):
 def test_step_caps_stop_the_run_before_the_step(agent, fake_llm):
     agent.runner.deps.budget = replace(agent.runner.deps.budget, max_ask_data_calls=0)
 
-    run = agent.runner.execute(claimed(agent))
+    run = agent.runner.execute(planned(agent))
 
     assert (run.status, run.error_code) == (RunStatus.FAILED, "budget_exhausted")
     assert agent.store.list_steps("acme", run.id) == []
     assert fake_llm.calls == []
 
 
-def test_a_failing_query_fails_the_step_and_the_run(agent, fake_llm):
-    fake_llm.sql = BAD_SQL
+def test_evidence_over_the_run_cap_stops_the_run(agent, fake_llm):
+    configure(agent, agent_max_evidence_bytes=10)
+    fake_llm.sql = GOOD_SQL
 
     run = agent.runner.execute(claimed(agent))
 
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "budget_exhausted")
+    assert "evidence" in run.error_message
+    assert agent.store.list_evidence("acme", run.id) == []
+
+
+def test_a_step_out_of_time_fails(agent, fake_llm, monkeypatch):
+    ask_data = agent.runner.deps.registry.get("ask_data")
+    monkeypatch.setattr(type(ask_data), "timeout_seconds", 0)
+    configure(agent, agent_max_replans=0)
+
+    run = agent.runner.execute(planned(agent))
+
     assert (run.status, run.error_code) == (RunStatus.FAILED, "tool_failed")
-    # The guard's client-safe message, as /api/v1/query would return it.
-    assert run.error_message == "Step s1 failed: Unknown table 'secret_table'."
-    (step,) = agent.store.list_steps("acme", run.id)
-    assert (step.status, step.error_code) == (StepStatus.FAILED, "unsafe_sql")
-    assert step.input_tokens == 20  # both attempts
+    assert run.error_message == "Step s1 failed: The step ran out of time."
+    assert fake_llm.calls == []
 
 
-def test_an_unexpected_error_fails_the_run_as_internal(agent):
-    def broken(_llm):
+def test_an_unexpected_error_fails_the_run_as_internal(agent, monkeypatch):
+    def broken(args, ctx):
         raise RuntimeError("bug")
 
-    agent.runner.deps.build_pipeline = broken
+    monkeypatch.setattr(agent.runner.deps.registry.get("ask_data"), "run", broken)
 
     run = agent.runner.execute(claimed(agent))
 
@@ -206,9 +520,7 @@ def test_an_unexpected_error_fails_the_run_as_internal(agent):
 
 def test_too_many_lease_expiries_fail_the_run(agent, clock):
     agent.store.clock = clock
-    agent.runner.deps.cfg = agent.runner.deps.cfg.model_copy(
-        update={"agent_max_attempts": 1}
-    )
+    configure(agent, agent_max_attempts=1)
     run = claimed(agent)
     agent.store.release(run, agent.runner.owner)
     agent.store.claim("dead-worker", run_id=run.id)
@@ -221,10 +533,8 @@ def test_too_many_lease_expiries_fail_the_run(agent, clock):
 
 
 def test_a_resumed_run_skips_completed_steps(agent, fake_llm):
-    run = claimed(agent)
+    run = planned(agent)
     owner = agent.runner.owner
-    run = agent.store.transition(run, RunStatus.PLANNING, owner)
-    run = agent.store.save_plan(run, agent_plan(), owner)
     run = agent.store.transition(run, RunStatus.EXECUTING, owner)
     step = run.plan.steps[0]
     agent.store.start_step(run, step, 0, owner)
@@ -238,36 +548,25 @@ def test_a_resumed_run_skips_completed_steps(agent, fake_llm):
     assert fake_llm.calls == []
 
 
-def agent_plan():
-    from ai_bi_analytics.agent.models import single_question_plan
-
-    return single_question_plan("Which products do we sell?")
-
-
 def test_a_planned_run_keeps_its_plan(agent, fake_llm):
-    run = claimed(agent)
-    owner = agent.runner.owner
-    run = agent.store.transition(run, RunStatus.PLANNING, owner)
-    run = agent.store.save_plan(run, agent_plan(), owner)
     fake_llm.sql = GOOD_SQL
 
-    run = agent.runner.execute(run)
+    run = agent.runner.execute(planned(agent))
 
     assert run.status is RunStatus.COMPLETED
+    assert fake_llm.plan_calls == []
     plans = [e for e in agent.store.list_events("acme", run.id) if e.type == "plan"]
     assert len(plans) == 1
 
 
 def test_stop_leaves_the_run_unfinished_before_its_next_step(agent, fake_llm):
-    import threading
-
     stop = threading.Event()
     stop.set()
 
     run = agent.runner.execute(claimed(agent), stop)
 
     assert run.status is RunStatus.EXECUTING
-    assert fake_llm.calls == []
+    assert len(fake_llm.plan_calls) == 1 and fake_llm.sql_calls == []
 
 
 def test_a_lost_lease_stops_the_runner_without_touching_the_run(agent, fake_llm):
@@ -292,7 +591,7 @@ def test_a_lease_lost_mid_step_stops_before_the_next_llm_call(agent):
 
     agent.runner.execute(run)
 
-    assert len(provider.calls) == 1
+    assert len(provider.sql_calls) == 1
     assert agent.store.reload(run).status is RunStatus.EXECUTING
 
 
@@ -306,16 +605,6 @@ def test_finishing_a_run_another_worker_holds_changes_nothing(agent):
 # ---------------------------------------------------------------------------
 # Pieces
 # ---------------------------------------------------------------------------
-
-
-def test_public_error():
-    timeout = QueryTimeoutError()
-    db_error = OperationalError("SELECT 1", {}, Exception("server closed"))
-
-    assert public_error(timeout) is timeout
-    assert public_error(db_error).code == "query_failed"
-    assert isinstance(public_error(RedisConnectionError()), DependencyUnavailableError)
-    assert public_error(RuntimeError()) is None
 
 
 def test_trace_links_to_the_submitting_request():
@@ -337,8 +626,6 @@ def test_budget_checks():
     budget = RunBudget(
         max_steps=2, max_ask_data_calls=1, max_tokens=100, max_seconds=10
     )
-    from datetime import UTC, datetime, timedelta
-
     start = datetime(2026, 1, 1, tzinfo=UTC)
     budget.check(RunUsage(50, 0), started_at=start, now=start, in_flight_tokens=49)
     with pytest.raises(RunStoppedError, match="token budget"):

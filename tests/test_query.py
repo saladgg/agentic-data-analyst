@@ -52,8 +52,31 @@ def test_query_cache_hit(client, sample_products, fake_llm):
     assert first.status_code == 200
     assert second.status_code == 200
 
-    # Cached response should match
-    assert first.json() == second.json()
+    # The same answer, marked as cached, with when it originally ran.
+    first_body, second_body = first.json(), second.json()
+    assert first_body.pop("source") == "llm"
+    assert second_body.pop("source") == "cache"
+    assert first_body == second_body
+    assert first_body["executed_at"] is not None
+
+
+def test_a_cache_entry_without_provenance_is_a_miss(
+    client, sample_products, fake_llm, fake_redis
+):
+    """Entries written before EVD-2 have no executed_at: recompute them."""
+    import json
+
+    payload = {"question": "show all products"}
+    client.post("/api/v1/query", json=payload)
+    (key,) = fake_redis.keys("query_cache:*")
+    entry = json.loads(fake_redis.get(key))
+    del entry["executed_at"]
+    fake_redis.set(key, json.dumps(entry))
+
+    again = client.post("/api/v1/query", json=payload)
+
+    assert again.json()["source"] == "llm"
+    assert len(fake_llm.sql_calls) == 2
 
 
 def test_query_invalid_sql_blocked(client, fake_llm):

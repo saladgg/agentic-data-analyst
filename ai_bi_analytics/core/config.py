@@ -47,8 +47,10 @@ class Settings(BaseSettings):
         redis_socket_timeout_seconds (float): Redis connect/read timeout.
         llm_provider (str): Registered LLM provider name.
         openai_api_key (SecretStr | None): OpenAI API key.
-        llm_sql_model / llm_explain_model (str): Model per task.
-        llm_sql_max_tokens / llm_explain_max_tokens (int): Output cap per task.
+        llm_sql_model / llm_explain_model / llm_plan_model (str): Model
+            per task.
+        llm_sql_max_tokens / llm_explain_max_tokens / llm_plan_max_tokens
+            (int): Output cap per task.
         llm_timeout_seconds (float): Per-attempt LLM request timeout.
         llm_max_retries (int): Retries on transient LLM errors.
         schema_cache_ttl_seconds (int): How long an introspected query
@@ -210,6 +212,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None, alias="OPENAI_API_KEY")
     llm_sql_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_SQL_MODEL")
     llm_explain_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_EXPLAIN_MODEL")
+    # The analysis planner (agent backlog PLAN-1).
+    llm_plan_model: str = Field(default=DEFAULT_LLM_MODEL, alias="LLM_PLAN_MODEL")
     # SQL generation returns JSON with the query, the tables used and any
     # assumptions; 250 tokens (the old cap) cut off longer queries.
     llm_sql_max_tokens: int = Field(
@@ -217,6 +221,9 @@ class Settings(BaseSettings):
     )
     llm_explain_max_tokens: int = Field(
         default=400, ge=16, le=16_000, alias="LLM_EXPLAIN_MAX_TOKENS"
+    )
+    llm_plan_max_tokens: int = Field(
+        default=1500, ge=256, le=16_000, alias="LLM_PLAN_MAX_TOKENS"
     )
     llm_timeout_seconds: float = Field(
         default=20.0, gt=0, le=300, alias="LLM_TIMEOUT_SECONDS"
@@ -273,6 +280,21 @@ class Settings(BaseSettings):
     )
     agent_max_active_runs_per_client: int = Field(
         default=2, ge=1, le=100, alias="AGENT_MAX_ACTIVE_RUNS_PER_CLIENT"
+    )
+    # Re-plans after a failed data step (PLAN-4).
+    agent_max_replans: int = Field(default=2, ge=0, le=5, alias="AGENT_MAX_REPLANS")
+    # Evidence kept per run, in bytes of JSON (EVD-1).
+    agent_max_evidence_bytes: int = Field(
+        default=2_000_000, ge=10_000, alias="AGENT_MAX_EVIDENCE_BYTES"
+    )
+    # Longest evidence summary shown to the planner (EVD-3).
+    agent_summary_max_chars: int = Field(
+        default=2_000, ge=200, le=20_000, alias="AGENT_SUMMARY_MAX_CHARS"
+    )
+    # What plan validation assumes one ask_data step costs in tokens, to
+    # refuse plans the run's token budget can't pay for (PLAN-3).
+    agent_ask_data_token_estimate: int = Field(
+        default=3_000, ge=100, alias="AGENT_ASK_DATA_TOKEN_ESTIMATE"
     )
 
     # SKIP_DOTENV=1 ignores a local .env, so the pre-push test hook sees the

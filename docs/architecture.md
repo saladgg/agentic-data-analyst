@@ -218,7 +218,8 @@ for callers that only need the rows.
 
 ## Agent layer (in progress)
 
-Phase 1 is built: durable runs. The rest is planned. The design is in
+Phases 1 and 2 are built: durable runs, planned by the model and
+executed through tools. The rest is planned. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -238,20 +239,26 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-### What runs today (Phase 1)
+### What runs today (Phases 1 and 2)
 
-The plan is fixed, `[ask_data(objective)]`, so the whole lifecycle works
-before any LLM planning exists.
+A run is planned by the model, checked by code, then executed step by
+step through read-only tools. A step that fails in a way another
+question may avoid sends the run back to the planner, with what it has
+learned so far.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run is 404 (I-3). |
-| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `agent.steps`, `agent.run_events` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs`, `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans` and `evidence` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans and evidence are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
 | Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
-| Runner | `agent/runner.py` | queued → planning → executing → completed/failed/cancelled. Skips completed steps on resume. `ask_data` = `QueryPipeline.run(explain=False)` in an audited session (`endpoint='agent'`, `run_id`, `step_id`, `request_id = run:<id>`). |
-| Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, so a cancel stops a self-correction mid-step (I-7). The daily `SpendBudget` still applies, plus an active-runs cap per client. |
-| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.step`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.run.tokens`. |
+| Planner | `agent/planner.py` | One structured call (`LLMClient.plan`, `LLM_PLAN_MODEL`, schema `analysis_plan`, strict). Static rules; the objective, `as_of`, the client's narrowed scope, glossary, tool catalogue and, on a re-plan, evidence and failure summaries go in `untrusted_block`s (I-8). Code then validates: known tools, valid inputs, dependencies that resolve without cycles, new step ids, and steps, `ask_data` calls and estimated tokens within what the run has left. One re-prompt with the reasons, then `plan_invalid`. An empty plan with a `limitation` completes the run: "the data can't answer this" is an answer. |
+| Tools | `agent/tools/` | A registry of read-only tools (one with side effects is refused) with typed inputs and a closed error set. `describe_scope`: the client's scope and glossary. `ask_data`: a question (never SQL, I-1) through `QueryPipeline.run(explain=False)` in an audited session (`endpoint='agent'`, `run_id`, `step_id`, `request_id = run:<id>`). Its result must fit the step's expected roles (`period`, `segment`, `measure`; `contract.py`), or it is asked once more with the problem spelled out, then fails `contract_mismatch`. |
+| Evidence | `agent/tools/ask_data.py`, `agent/summary.py` | Each result is stored with the SQL that ran (row filters applied), assumptions, `truncated`, `source` (llm or cache), `executed_at`, scope and context fingerprints and `sql_model`, capped per run (`AGENT_MAX_EVIDENCE_BYTES`). Cached answers carry when they were computed (an older entry without that is a miss). The planner sees only bounded summaries: columns, roles, row count, exact min/max/sum, first and last rows. |
+| Runner | `agent/runner.py` | queued → planning → executing → completed, with executing → replanning → executing at most `AGENT_MAX_REPLANS` times, after `contract_mismatch`, `query_failed`, `unsafe_sql` or `query_too_expensive`. Steps run in dependency order, one at a time, each persisted before the next; re-planned steps get new ids (s3, s4, ...) and may depend on completed ones. Resumes skip completed steps, and a run resumed in replanning doesn't plan twice. |
+| Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, planner calls included, so a cancel stops a self-correction mid-step (I-7). Each tool also has its own timeout. The daily `SpendBudget` still applies, plus an active-runs cap per client. |
+| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.run.tokens`. |
+| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation and each evidence's roles and rows (`make eval-agent-replay`, 100% in CI; live nightly). |
 
 The decisions below (D-1 to D-12) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match

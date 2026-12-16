@@ -68,11 +68,19 @@ jobs:
         if: env.OPENAI_API_KEY != ''
         run: make eval
 
+      - name: Evaluate analysis runs
+        # Runs even when the golden questions fell short, so both reports
+        # are there to compare.
+        if: (success() || failure()) && env.OPENAI_API_KEY != ''
+        run: make eval-agent
+
       - name: Upload report
         if: always() && env.OPENAI_API_KEY != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eval-report
-          path: eval-report.json
+          path: |
+            eval-report.json
+            eval-agent-report.json
           if-no-files-found: ignore
           retention-days: 30

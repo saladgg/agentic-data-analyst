@@ -26,6 +26,7 @@ from pathlib import Path
 import redis
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import AppError
+from ai_bi_analytics.db.session import build_engine
 from ai_bi_analytics.services.cache import ResultCache
 from ai_bi_analytics.services.llm_client import (
     ChatProvider,
@@ -40,7 +41,6 @@ from ai_bi_analytics.services.query_executor import QueryExecutor
 from ai_bi_analytics.services.schema_loader import SchemaProvider
 from ai_bi_analytics.services.semantic_context import SemanticContext
 from ai_bi_analytics.services.sql_validator import SQLGuard
-from ai_bi_analytics.db.session import build_engine
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError

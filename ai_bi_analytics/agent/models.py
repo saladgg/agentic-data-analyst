@@ -6,10 +6,16 @@ status moves through a fixed transition table; anything else is a bug, so
 ``check_transition`` raises rather than letting a run reach an
 inconsistent state.
 
-Phase 1 runs a fixed one-step plan (the objective asked as one question).
-The planner, analysis and report states (``needs_input``,
-``awaiting_approval``, ``replanning``, ``analysing``, ``reporting``) are
-added to the table with the phases that use them; see
+    queued ─► planning ─► executing ─► completed
+                              │  ▲
+                              ▼  │
+                          replanning
+    any non-terminal ─► failed | cancelled
+
+A planner turns the objective into a ``Plan``; a failed data step can send
+the run back for a bounded number of re-plans (agent backlog PLAN-4). The
+analysis and report states (``needs_input``, ``awaiting_approval``,
+``analysing``, ``reporting``) are added with the phases that use them; see
 docs/todos/02_agentic_data_analyst.md §6.2.
 """
 
@@ -23,6 +29,7 @@ class RunStatus(StrEnum):
     QUEUED = "queued"
     PLANNING = "planning"
     EXECUTING = "executing"
+    REPLANNING = "replanning"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -39,7 +46,15 @@ TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
         {RunStatus.EXECUTING, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.EXECUTING: frozenset(
-        {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+        {
+            RunStatus.REPLANNING,
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
+    ),
+    RunStatus.REPLANNING: frozenset(
+        {RunStatus.EXECUTING, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.COMPLETED: frozenset(),
     RunStatus.FAILED: frozenset(),
@@ -67,6 +82,7 @@ class RunErrorCode(StrEnum):
 
     BUDGET_EXHAUSTED = "budget_exhausted"
     DEADLINE_EXCEEDED = "deadline_exceeded"
+    PLAN_INVALID = "plan_invalid"
     TOOL_FAILED = "tool_failed"
     WORKER_LOST = "worker_lost"
     INTERNAL = "internal"
@@ -94,33 +110,74 @@ class RunUsage:
 class PlanStep:
     id: str
     tool: str
+    # The tool's arguments, validated against its input model.
     input: dict[str, Any]
+    # Steps that must complete first (this plan's, or earlier plans').
+    depends_on: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "tool": self.tool,
+            "input": dict(self.input),
+            "depends_on": list(self.depends_on),
+        }
 
 
 @dataclass(frozen=True)
 class Plan:
     steps: tuple[PlanStep, ...]
+    objective_restated: str = ""
+    assumptions: tuple[str, ...] = ()
+    # Set when the data can't answer (part of) the objective. A plan with
+    # no steps and a limitation completes with that limitation.
+    limitation: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
-            "steps": [
-                {"id": s.id, "tool": s.tool, "input": dict(s.input)} for s in self.steps
-            ]
+            "objective_restated": self.objective_restated,
+            "assumptions": list(self.assumptions),
+            "limitation": self.limitation,
+            "steps": [s.to_json() for s in self.steps],
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> "Plan":
+        """Reads stored plans, including Phase 1's ``{"steps": [...]}`` ones."""
         return cls(
-            tuple(PlanStep(s["id"], s["tool"], dict(s["input"])) for s in data["steps"])
+            steps=tuple(
+                PlanStep(
+                    s["id"],
+                    s["tool"],
+                    dict(s["input"]),
+                    tuple(s.get("depends_on", ())),
+                )
+                for s in data["steps"]
+            ),
+            objective_restated=data.get("objective_restated", ""),
+            assumptions=tuple(data.get("assumptions", ())),
+            limitation=data.get("limitation"),
         )
 
 
 ASK_DATA = "ask_data"
+DESCRIBE_SCOPE = "describe_scope"
 
 
 def single_question_plan(objective: str) -> Plan:
-    """Phase 1's fixed plan: ask the objective as one question (RUN-8)."""
+    """Ask the objective as one question: Phase 1's fixed plan (RUN-8)."""
     return Plan((PlanStep("s1", ASK_DATA, {"question": objective}),))
+
+
+@dataclass(frozen=True)
+class PlanVersion:
+    """One plan a run had; later versions supersede earlier ones."""
+
+    version: int
+    plan: Plan
+    created_at: datetime
+    # Why this plan replaced the previous one (None for the first).
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +195,7 @@ class Run:
     error_code: str | None = None
     error_message: str | None = None
     plan: Plan | None = None
+    plan_version: int = 0
     usage: RunUsage = field(default_factory=RunUsage)
     lease_owner: str | None = None
     lease_expires_at: datetime | None = None
@@ -147,6 +205,10 @@ class Run:
     @property
     def is_terminal(self) -> bool:
         return self.status in TERMINAL
+
+    @property
+    def replans(self) -> int:
+        return max(self.plan_version - 1, 0)
 
 
 @dataclass(frozen=True)
@@ -175,3 +237,41 @@ class RunEvent:
     at: datetime
     type: str
     payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Column:
+    name: str
+    # number, text, date, boolean or null (all values null).
+    type: str
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """
+    One query result a run relied on, with where it came from (agent
+    backlog EVD-1). Immutable once written. Rows hold JSON values: exact
+    numbers (Postgres ``numeric``) are decimal strings and dates ISO
+    strings; ``columns`` says which is which.
+    """
+
+    id: str
+    run_id: str
+    client_id: str
+    step_id: str
+    question: str
+    sql: str
+    assumptions: tuple[str, ...]
+    columns: tuple[Column, ...]
+    rows: tuple[dict[str, Any], ...]
+    row_count: int
+    truncated: bool
+    source: str
+    executed_at: datetime
+    scope_fingerprint: str
+    context_fingerprint: str
+    sql_model: str | None
+    size_bytes: int
+    created_at: datetime
+    # The result columns playing each role the step expected (TOOL-4).
+    roles: dict[str, str] = field(default_factory=dict)

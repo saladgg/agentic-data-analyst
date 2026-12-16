@@ -1,14 +1,25 @@
 """
-Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, RUN-8).
+Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4).
 
     queued ─► planning ─► executing ─► completed
+                             │  ▲
+                             ▼  │
+                         replanning        (at most AGENT_MAX_REPLANS)
     any non-terminal ─► failed | cancelled
 
+The planner turns the objective into a validated plan (agent/planner.py).
+Its steps run one at a time, in dependency order, each through a tool
+from the registry (agent/tools). When a step fails in a way a different
+question might avoid (a query the guard rejected or the database failed,
+an answer without the expected shape), the run goes back to the planner
+with what it has learned so far: summaries of the evidence gathered and
+the failure. Other failures fail the run.
+
 Every state change goes through ``RunStore.transition``, which checks the
-transition table and that this runner still holds the lease. After each
-step the step row and the run's usage are persisted, so a run picked up
-by another worker continues from its last completed step instead of
-repeating it.
+transition table and that this runner still holds the lease. Each step's
+row, the run's usage and any evidence are persisted before the next step
+starts, so a run picked up by another worker continues from its last
+completed step instead of repeating it.
 
 Before every step and every LLM call (``GuardedProvider``) the runner
 re-reads the run and stops it if the client cancelled it, if it is out of
@@ -16,53 +27,61 @@ tokens or time (``RunBudget``), or if another worker took it over. A step
 that is already waiting on the database or the model finishes first;
 ``DB_STATEMENT_TIMEOUT_MS`` and ``LLM_TIMEOUT_SECONDS`` bound that wait.
 
-The only data access is ``ask_data``, which calls ``QueryPipeline.run``
-(decision D-2): the SQL guard, scope, row filters, cost gate, daily
-budget and audit log apply exactly as they do for ``/api/v1/query``.
+The only data access is through the tools, and ``ask_data`` only calls
+``QueryPipeline.run`` (decision D-2): the SQL guard, scope, row filters,
+cost gate, daily budget and audit log apply exactly as they do for
+``/api/v1/query``.
 """
 
 import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, cast
+from datetime import datetime, timedelta
+from typing import cast
 
 import redis
 from opentelemetry import propagate, trace
 from opentelemetry.trace import Link
-from redis.exceptions import RedisError
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ai_bi_analytics.agent.budget import GuardedProvider, RunBudget
 from ai_bi_analytics.agent.models import (
-    ASK_DATA,
     CANCELLED_CODE,
+    Evidence,
     Plan,
     PlanStep,
     Run,
     RunErrorCode,
     RunStatus,
     StepStatus,
-    single_question_plan,
+)
+from ai_bi_analytics.agent.planner import (
+    Planner,
+    PlanningFailedError,
+    PlanRequest,
+    renumber,
+    topological_order,
 )
 from ai_bi_analytics.agent.store import RunStore, StaleRunError
+from ai_bi_analytics.agent.summary import summarise, summarise_failure
+from ai_bi_analytics.agent.tools import (
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    default_registry,
+    tool_error,
+)
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.errors import (
-    AppError,
-    DependencyUnavailableError,
-    RunStoppedError,
-)
+from ai_bi_analytics.core.errors import AppError, RunStoppedError
 from ai_bi_analytics.core.request_context import bind_run
-from ai_bi_analytics.db.errors import translate_db_error
 from ai_bi_analytics.services.access_policy import AccessPolicy
-from ai_bi_analytics.services.audit import AuditLog, audited
+from ai_bi_analytics.services.audit import AuditLog
 from ai_bi_analytics.services.budget import SpendBudget
 from ai_bi_analytics.services.cache import ResultCache
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.pipeline import QueryPipeline, RunRecord
+from ai_bi_analytics.services.llm_client import LLMClient, LLMUsage
+from ai_bi_analytics.services.pipeline import QueryPipeline
 from ai_bi_analytics.services.query_executor import CostLimits, QueryExecutor
 from ai_bi_analytics.services.schema_loader import SchemaProvider
 from ai_bi_analytics.services.semantic_context import SemanticContext
@@ -115,21 +134,25 @@ class RunnerDeps:
     llm: LLMClient
     build_pipeline: PipelineBuilder
     audit: AuditLog | None = None
+    registry: ToolRegistry = field(default_factory=default_registry)
     budget: RunBudget = field(init=False)
+    planner: Planner = field(init=False)
 
     def __post_init__(self) -> None:
         self.budget = RunBudget.from_settings(self.cfg)
+        self.planner = Planner(
+            self.registry, self.budget, self.cfg.agent_ask_data_token_estimate
+        )
 
 
-def public_error(exc: Exception) -> AppError | None:
-    """The client-safe form of a tool failure; None for an unexpected one."""
-    if isinstance(exc, AppError):
-        return exc
-    if isinstance(exc, DBAPIError):
-        return translate_db_error(exc)
-    if isinstance(exc, RedisError):
-        return DependencyUnavailableError()
-    return None
+class _Replan(Exception):
+    """A step failed in a way a different plan may avoid."""
+
+    def __init__(self, run: Run, step: PlanStep, error: ToolError) -> None:
+        super().__init__(error.message)
+        self.run = run
+        self.step = step
+        self.error = error
 
 
 def trace_links(carrier: dict[str, str]) -> list[Link]:
@@ -142,9 +165,6 @@ class RunRunner:
     def __init__(self, deps: RunnerDeps, owner: str) -> None:
         self.deps = deps
         self.owner = owner
-        self._tools: dict[str, Callable[[Run, PlanStep, RunRecord], dict[str, Any]]] = {
-            ASK_DATA: self._ask_data,
-        }
 
     @property
     def store(self) -> RunStore:
@@ -195,18 +215,34 @@ class RunRunner:
                 RunErrorCode.WORKER_LOST,
                 "The run was interrupted too many times and was stopped.",
             )
-        if run.status is RunStatus.QUEUED:
-            run = self.store.transition(run, RunStatus.PLANNING, self.owner)
-        if run.status is RunStatus.PLANNING:
-            if run.plan is None:
-                run = self.store.save_plan(
-                    run, single_question_plan(run.objective), self.owner
-                )
-            run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+        while True:
+            if run.status is RunStatus.QUEUED:
+                run = self.store.transition(run, RunStatus.PLANNING, self.owner)
+            if run.status is RunStatus.PLANNING:
+                if run.plan is None:
+                    run = self._plan(run)
+                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+            if run.status is RunStatus.REPLANNING:
+                # Already re-planned if the current plan has no failed step
+                # (a worker stopped between saving the plan and moving on).
+                if self._unresolved_failures(run):
+                    run = self._plan(run)
+                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+            try:
+                return self._execute(run, stop)
+            except _Replan as replan:
+                run = replan.run
+                if run.replans >= self.deps.cfg.agent_max_replans:
+                    raise RunStoppedError(
+                        RunErrorCode.TOOL_FAILED,
+                        f"Step {replan.step.id} failed: {replan.error.message}",
+                    ) from replan
+                run = self.store.transition(run, RunStatus.REPLANNING, self.owner)
 
+    def _execute(self, run: Run, stop: threading.Event | None) -> Run:
         plan = cast(Plan, run.plan)
         done = self.store.completed_step_ids(run)
-        for position, step in enumerate(plan.steps):
+        for position, step in enumerate(topological_order(plan.steps)):
             if step.id in done:
                 continue
             if stop is not None and stop.is_set():
@@ -230,6 +266,92 @@ class RunRunner:
         )
         return fresh
 
+    def _guarded_llm(self, run: Run) -> tuple[LLMClient, GuardedProvider]:
+        """An LLM client that checks the run before every call it makes."""
+
+        def before_llm_call() -> None:
+            self._check_step(run, guarded)
+
+        guarded = GuardedProvider(self.deps.llm.provider, before_llm_call)
+        return LLMClient(guarded, self.deps.cfg), guarded
+
+    # ------------------------------------------------------------------
+    # Planning
+    # ------------------------------------------------------------------
+
+    def _unresolved_failures(self, run: Run) -> list[str]:
+        """Failure summaries of the current plan's steps that never succeeded."""
+        plan_ids = {s.id for s in run.plan.steps} if run.plan else set()
+        done = self.store.completed_step_ids(run)
+        limit = self.deps.cfg.agent_summary_max_chars
+        return [
+            summarise_failure(step, max_chars=limit)
+            for step in self.store.failed_steps(run)
+            if step.step_id in plan_ids and step.step_id not in done
+        ]
+
+    def _plan(self, run: Run) -> Run:
+        """Plans the run (again), with what earlier steps found."""
+        cfg = self.deps.cfg
+        failures = self._unresolved_failures(run)
+        llm, guarded = self._guarded_llm(run)
+        pipeline = self.deps.build_pipeline(llm)
+        with self.deps.session_factory() as db:
+            scope = pipeline.scope(db, run.client_id)
+        request = PlanRequest(
+            objective=run.objective,
+            as_of=run.as_of,
+            scope_description=scope.description,
+            glossary=pipeline.context.glossary_text,
+            evidence=tuple(
+                summarise(e, max_chars=cfg.agent_summary_max_chars)
+                for e in self.store.run_evidence(run)
+            ),
+            failures=tuple(failures),
+        )
+        done = frozenset(self.store.completed_step_ids(run))
+        with tracer.start_as_current_span("agent.plan") as span:
+            span.set_attribute("aibi.plan.version", run.plan_version + 1)
+            try:
+                plan, spent = self.deps.planner.make_plan(
+                    llm, request, usage=run.usage, available=done
+                )
+            except PlanningFailedError as exc:
+                self._charge(run, exc.usage)
+                raise RunStoppedError(RunErrorCode.PLAN_INVALID, exc.message) from exc
+            except RunStoppedError:
+                self._charge(run, guarded.usage)
+                raise
+            except AppError as exc:  # the model was unavailable or refused
+                self._charge(run, guarded.usage)
+                raise RunStoppedError(
+                    RunErrorCode.PLAN_INVALID,
+                    f"The planner couldn't produce a plan: {exc.public_message}",
+                ) from exc
+            span.set_attribute("aibi.plan.steps", len(plan.steps))
+        taken = done | {s.step_id for s in self.store.failed_steps(run)}
+        return self.store.save_plan(
+            run,
+            renumber(plan, taken),
+            self.owner,
+            reason="; ".join(failures) if failures else None,
+            input_tokens=spent.input_tokens,
+            output_tokens=spent.output_tokens,
+        )
+
+    def _charge(self, run: Run, usage: LLMUsage) -> None:
+        if usage.input_tokens or usage.output_tokens:
+            self.store.add_usage(
+                run,
+                self.owner,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+            )
+
+    # ------------------------------------------------------------------
+    # Steps
+    # ------------------------------------------------------------------
+
     def _run_step(self, run: Run, step: PlanStep, position: int) -> Run:
         with (
             bind_run(run.id, step.id),
@@ -238,97 +360,97 @@ class RunRunner:
             span.set_attribute("aibi.step.id", step.id)
             span.set_attribute("aibi.step.tool", step.tool)
             self.deps.budget.check_step(run.usage, step.tool)
+            tool = self.deps.registry.get(step.tool)
             self.store.start_step(run, step, position, self.owner)
-            record = RunRecord()
+            llm, guarded = self._guarded_llm(run)
+            started_at = cast(datetime, run.started_at)
+            ctx = ToolContext(
+                cfg=self.deps.cfg,
+                client_id=run.client_id,
+                run_id=run.id,
+                step_id=step.id,
+                as_of=run.as_of,
+                deadline=min(
+                    self.deps.budget.deadline(started_at),
+                    self.store.clock() + timedelta(seconds=tool.timeout_seconds),
+                ),
+                clock=self.store.clock,
+                sessions=self.deps.session_factory,
+                pipeline=self.deps.build_pipeline(llm),
+                audit=self.deps.audit,
+                checkpoint=lambda: self._check_step(run, guarded),
+                save_evidence=lambda evidence: self._save_evidence(run, evidence),
+            )
             try:
-                output = self._tools[step.tool](run, step, record)
+                output = tool.run(tool.input_model.model_validate(step.input), ctx)
             except RunStoppedError as exc:
-                self._fail_step(run, step, record, exc.code, exc.public_message)
+                self._fail_step(run, step, guarded.usage, exc.code, exc.public_message)
                 raise
             except StaleRunError:
                 raise
             except Exception as exc:
-                error = public_error(exc)
-                code = error.code if error is not None else RunErrorCode.INTERNAL
-                message = error.public_message if error is not None else "Failed."
-                self._fail_step(run, step, record, code, message)
+                error = tool_error(exc)
                 if error is None:
+                    self._fail_step(
+                        run, step, guarded.usage, RunErrorCode.INTERNAL, "Failed."
+                    )
                     raise
+                failed = self._fail_step(
+                    run, step, guarded.usage, error.code, error.message
+                )
+                if error.replannable:
+                    raise _Replan(failed, step, error) from exc
                 raise RunStoppedError(
-                    RunErrorCode.TOOL_FAILED, f"Step {step.id} failed: {message}"
+                    RunErrorCode.TOOL_FAILED, f"Step {step.id} failed: {error.message}"
                 ) from exc
             span.set_attribute("aibi.step.outcome", "ok")
-            self._count_step(step, "ok", record)
+            self._count_step(step, "ok", guarded.usage)
             return self.store.finish_step(
                 run,
                 step,
                 self.owner,
                 status=StepStatus.COMPLETED,
-                input_tokens=record.usage.input_tokens,
-                output_tokens=record.usage.output_tokens,
-                output=output,
+                input_tokens=guarded.usage.input_tokens,
+                output_tokens=guarded.usage.output_tokens,
+                output=output.model_dump(mode="json"),
+            )
+
+    def _check_step(self, run: Run, guarded: GuardedProvider) -> None:
+        self._checkpoint(run, guarded.usage.input_tokens + guarded.usage.output_tokens)
+
+    def _save_evidence(self, run: Run, evidence: Evidence) -> None:
+        limit = self.deps.cfg.agent_max_evidence_bytes
+        if not self.store.add_evidence(run, self.owner, evidence, max_run_bytes=limit):
+            raise RunStoppedError(
+                RunErrorCode.BUDGET_EXHAUSTED,
+                f"The run's evidence reached its size limit ({limit} bytes).",
             )
 
     def _fail_step(
-        self, run: Run, step: PlanStep, record: RunRecord, code: str, message: str
-    ) -> None:
+        self, run: Run, step: PlanStep, usage: LLMUsage, code: str, message: str
+    ) -> Run:
         trace.get_current_span().set_attribute("aibi.step.outcome", code)
-        self._count_step(step, code, record)
-        self.store.finish_step(
+        self._count_step(step, code, usage)
+        return self.store.finish_step(
             run,
             step,
             self.owner,
             status=StepStatus.FAILED,
-            input_tokens=record.usage.input_tokens,
-            output_tokens=record.usage.output_tokens,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
             error_code=code,
             error_message=message,
         )
 
     @staticmethod
-    def _count_step(step: PlanStep, outcome: str, record: RunRecord) -> None:
+    def _count_step(step: PlanStep, outcome: str, usage: LLMUsage) -> None:
         metrics.agent_steps.add(1, {"tool": step.tool, "outcome": outcome})
-        metrics.agent_run_tokens.add(record.usage.input_tokens, {"type": "input"})
-        metrics.agent_run_tokens.add(record.usage.output_tokens, {"type": "output"})
+        metrics.agent_run_tokens.add(usage.input_tokens, {"type": "input"})
+        metrics.agent_run_tokens.add(usage.output_tokens, {"type": "output"})
 
-    def _ask_data(self, run: Run, step: PlanStep, record: RunRecord) -> dict[str, Any]:
-        """
-        One question through the governed pipeline (RUN-8; TOOL-3 replaces
-        this with the contract-checked tool in Phase 2).
-        """
-        cfg = self.deps.cfg
-        question = str(step.input["question"])
-
-        def before_llm_call() -> None:
-            self._checkpoint(
-                run, guarded.usage.input_tokens + guarded.usage.output_tokens
-            )
-
-        guarded = GuardedProvider(self.deps.llm.provider, before_llm_call)
-        pipeline = self.deps.build_pipeline(LLMClient(guarded, cfg))
-        with (
-            self.deps.session_factory() as db,
-            audited(
-                self.deps.audit,
-                cfg,
-                client_id=run.client_id,
-                endpoint="agent",
-                question=question,
-                record=record,
-            ),
-        ):
-            response = pipeline.run(
-                question,
-                db=db,
-                client_id=run.client_id,
-                explain=False,
-                record=record,
-            )
-        output = response.model_dump(
-            mode="json", exclude={"explanation", "next_cursor"}
-        )
-        output["source"] = record.source
-        return output
+    # ------------------------------------------------------------------
+    # Endings
+    # ------------------------------------------------------------------
 
     def _stop(self, run: Run, exc: RunStoppedError) -> Run:
         fresh = self.store.reload(run)

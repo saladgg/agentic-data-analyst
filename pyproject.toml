@@ -92,6 +92,7 @@ include = [
     "tests/**/*.py",
     "frontend/**/*.py",
     "example/**/*.py",
+    "evals/**/*.py",
 ]
 src = ["ai_bi_analytics"]
 

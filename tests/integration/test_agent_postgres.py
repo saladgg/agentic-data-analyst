@@ -1,7 +1,8 @@
 """
 Analysis-run storage on a real PostgreSQL (agent backlog RUN-2, RUN-3,
-RUN-5): the migrations, the agent role's privileges in both directions
-(invariant I-4), SKIP LOCKED claiming, and the audit log's run columns.
+RUN-5, EVD-1): the migrations, the agent role's privileges in both
+directions (invariant I-4), SKIP LOCKED claiming, insert-only plans and
+evidence, and the audit log's run columns.
 
 Skipped unless these are set (CI sets them), e.g. against compose:
 
@@ -28,7 +29,7 @@ from ai_bi_analytics.services.audit import AuditLog, audited
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from tests.metric_helpers import make_settings
 
@@ -59,7 +60,10 @@ def owner():
 def store(owner):
     with owner.begin() as conn:
         conn.execute(
-            text(f"TRUNCATE {SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs")
+            text(
+                f"TRUNCATE {SCHEMA}.evidence, {SCHEMA}.plans, "
+                f"{SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs"
+            )
         )
     engine = create_engine(AGENT_URL)  # type: ignore[arg-type]
     yield RunStore(engine, SCHEMA, lease_seconds=60)
@@ -90,7 +94,7 @@ def test_migrations_match_the_store_tables(owner):
         diff = compare_metadata(context, agent_tables(SCHEMA).metadata)
 
     assert diff == []
-    assert migrate.current(owner, SCHEMA) == "0001_runs"
+    assert migrate.current(owner, SCHEMA) == "0002_plans_evidence"
 
 
 def test_agent_role_holds_run_state_only(owner):
@@ -145,6 +149,88 @@ def test_a_run_lifecycle_as_the_agent_role(store):
     assert step.output == {"result": [{"country": "Kenya", "revenue": "1.50"}]}
     assert len(store.list_events("acme", run.id)) == 7
     assert store.list_runs("other") == []
+
+
+def test_plans_and_evidence_are_insert_only_for_the_agent_role(store):
+    from datetime import UTC, datetime
+
+    from ai_bi_analytics.agent.models import Column, Evidence
+
+    run = store.claim("w1", run_id=queue(store).id)
+    run = store.transition(run, RunStatus.PLANNING, "w1")
+    run = store.save_plan(run, single_question_plan("Revenue?"), "w1")
+    now = datetime.now(UTC)
+    evidence = Evidence(
+        id="00000000-0000-0000-0000-000000000001",
+        run_id=run.id,
+        client_id=run.client_id,
+        step_id="s1",
+        question="Revenue?",
+        sql="SELECT 1",
+        assumptions=(),
+        columns=(Column("revenue", "number"),),
+        rows=({"revenue": "1.50"},),
+        row_count=1,
+        truncated=False,
+        source="llm",
+        executed_at=now,
+        scope_fingerprint="s",
+        context_fingerprint="c",
+        sql_model="m",
+        size_bytes=20,
+        created_at=now,
+        roles={"measure": "revenue"},
+    )
+    assert store.add_evidence(run, "w1", evidence, max_run_bytes=1000)
+    assert store.get_evidence("acme", run.id, evidence.id) == evidence
+
+    # UPDATE hits the trigger; DELETE isn't even granted (agent_role.sql).
+    for table in ("plans", "evidence"):
+        for statement in (
+            f"UPDATE {SCHEMA}.{table} SET client_id = 'intruder'",
+            f"DELETE FROM {SCHEMA}.{table}",
+        ):
+            with (
+                pytest.raises(DBAPIError, match="insert-only|permission denied"),
+                store.engine.begin() as conn,
+            ):
+                conn.execute(text(statement))
+
+
+def test_migration_0002_round_trips(owner):
+    schema = "agent_migration_check"
+    with owner.begin() as conn:
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+    try:
+        migrate.upgrade(owner, schema, "0001_runs")
+        with owner.begin() as conn:
+            conn.execute(
+                text(
+                    f"INSERT INTO {schema}.runs (id, client_id, status, objective, "
+                    "as_of, plan, input_tokens, output_tokens, ask_data_calls, "
+                    "steps_completed, lease_expiries, trace_context, created_at, "
+                    "updated_at) VALUES ('r1', 'acme', 'executing', 'o', "
+                    "'2025-12-31', '{\"steps\": []}', 0, 0, 0, 0, 0, '{}', "
+                    "now(), now())"
+                )
+            )
+        migrate.upgrade(owner, schema)
+        with owner.connect() as conn:
+            version = conn.execute(
+                text(f"SELECT plan_version FROM {schema}.runs")
+            ).scalar_one()
+            plans = conn.execute(
+                text(f"SELECT run_id, version FROM {schema}.plans")
+            ).all()
+        assert version == 1 and plans == [("r1", 1)]  # Phase 1's plan backfilled
+
+        migrate.downgrade(owner, schema, "0001_runs")
+        assert migrate.current(owner, schema) == "0001_runs"
+        migrate.downgrade(owner, schema, "base")
+    finally:
+        with owner.begin() as conn:
+            conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
 
 
 def test_claim_skips_rows_another_transaction_has_locked(store, owner):

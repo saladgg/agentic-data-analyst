@@ -1,6 +1,7 @@
 """
-The run API (agent backlog RUN-7): submit, poll, steps, events, cancel,
-idempotency, limits, and client isolation on every route (invariant I-3).
+The run API (agent backlog RUN-7, RUN-9): submit, poll, steps, events,
+plans, evidence, cancel, idempotency, limits, and client isolation on every
+route (invariant I-3).
 Runs execute inline (TestClient waits for the background task).
 """
 
@@ -9,6 +10,8 @@ import uuid
 import pytest
 from ai_bi_analytics.api.deps import verify_api_key
 from ai_bi_analytics.core.security import Principal
+
+from tests.fakes import plan_json
 
 RUNS = "/api/v1/runs"
 OBJECTIVE = {"objective": "Which products do we sell?", "as_of": "2025-12-31"}
@@ -42,19 +45,26 @@ def test_submit_runs_inline_and_completes(agent_client, fake_llm):
     run = agent_client.get(f"{RUNS}/{run_id}").json()
     assert run["status"] == "completed"
     assert run["error"] is None and run["cancel_requested"] is False
-    assert run["usage"] == {
-        "input_tokens": 10,
-        "output_tokens": 5,
+    assert run["usage"] == {  # the planner's call and the step's
+        "input_tokens": 20,
+        "output_tokens": 10,
         "ask_data_calls": 1,
         "steps_completed": 1,
     }
     assert run["plan"] == [
-        {"id": "s1", "tool": "ask_data", "input": {"question": OBJECTIVE["objective"]}}
+        {
+            "id": "s1",
+            "tool": "ask_data",
+            "input": {"question": OBJECTIVE["objective"], "expects": {}},
+            "depends_on": [],
+        }
     ]
+    assert run["plan_version"] == 1 and run["limitation"] is None
 
     (step,) = agent_client.get(f"{RUNS}/{run_id}/steps").json()["steps"]
     assert step["status"] == "completed" and step["error"] is None
     assert step["output"]["sql"].startswith("SELECT")
+    assert step["output"]["evidence_id"]
 
     events = agent_client.get(f"{RUNS}/{run_id}/events").json()
     assert [e["type"] for e in events["events"]][-1] == "status"
@@ -73,8 +83,10 @@ def test_as_of_defaults_to_today(agent_client):
     assert body["as_of"] == datetime.now(UTC).date().isoformat()
 
 
-def test_failed_run_reports_its_error(agent_client, fake_llm):
+def test_failed_run_reports_its_error(agent_client, agent_settings, fake_llm):
     fake_llm.sql = "SELECT * FROM secret_table"
+
+    agent_settings.agent_max_replans = 0
 
     run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
 
@@ -83,6 +95,88 @@ def test_failed_run_reports_its_error(agent_client, fake_llm):
     assert run["error"]["code"] == "tool_failed"
     (step,) = agent_client.get(f"{RUNS}/{run_id}/steps").json()["steps"]
     assert step["error"]["code"] == "unsafe_sql"
+
+
+def test_plan_history_shows_replans_with_reasons(agent_client, fake_llm):
+    fake_llm.sql = "SELECT * FROM secret_table"
+    fake_llm.plans = [
+        plan_json(
+            {"question": "Which secret things?", "expects": {"segment": "thing"}},
+            assumptions=["Things are rows."],
+        )
+    ]
+
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    history = agent_client.get(f"{RUNS}/{run_id}/plan").json()
+    first, second = history["superseded"]
+    assert (first["version"], first["reason"]) == (1, None)
+    assert first["assumptions"] == ["Things are rows."]
+    assert first["steps"][0]["input"]["expects"] == {"segment": "thing"}
+    assert second["version"] == 2 and "unsafe_sql" in second["reason"]
+    current = history["current"]
+    assert current["version"] == 3 and current["steps"][0]["id"] == "s3"
+    assert agent_client.get(f"{RUNS}/{run_id}").json()["plan_version"] == 3
+
+
+def test_plan_history_of_an_unplanned_run(agent_client, agent_settings):
+    worker_mode(agent_settings)
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    assert agent_client.get(f"{RUNS}/{run_id}/plan").json() == {
+        "current": None,
+        "superseded": [],
+    }
+
+
+def test_a_limitation_is_reported(agent_client, fake_llm):
+    fake_llm.plans = [plan_json(limitation="No marketing data.")]
+
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    run = agent_client.get(f"{RUNS}/{run_id}").json()
+    assert run["status"] == "completed"
+    assert (run["plan"], run["limitation"]) == ([], "No marketing data.")
+
+
+def test_evidence_lists_provenance_and_serves_rows(agent_client, fake_llm):
+    # The runner's sessions don't see the test's uncommitted rows, so the
+    # result is empty here; tests/test_agent_tools.py covers typed rows.
+    fake_llm.sql = "SELECT name, revenue FROM products"
+
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    (item,) = agent_client.get(f"{RUNS}/{run_id}/evidence").json()["evidence"]
+    assert "rows" not in item
+    assert item["step_id"] == "s1" and item["source"] == "llm"
+    assert item["sql"].startswith("SELECT") and item["executed_at"]
+    assert item["sql_model"] and item["scope_fingerprint"]
+    assert (item["row_count"], item["columns"], item["roles"]) == (0, [], {})
+
+    detail = agent_client.get(f"{RUNS}/{run_id}/evidence/{item['id']}").json()
+    assert detail == {**item, "rows": []}
+
+
+def test_unknown_evidence_is_not_found(agent_client, agent_settings):
+    worker_mode(agent_settings)
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+
+    response = agent_client.get(f"{RUNS}/{run_id}/evidence/{uuid.uuid4()}")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "evidence_not_found"
+
+
+def test_other_clients_evidence_is_not_found(agent_app, agent_client, fake_llm):
+    fake_llm.sql = "SELECT name FROM products"
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+    (item,) = agent_client.get(f"{RUNS}/{run_id}/evidence").json()["evidence"]
+    as_client(agent_app, "intruder")
+
+    response = agent_client.get(f"{RUNS}/{run_id}/evidence/{item['id']}")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "run_not_found"
 
 
 def test_idempotency_key(agent_client, agent_settings):
@@ -167,7 +261,14 @@ def test_list_runs(agent_client, agent_settings):
 
 @pytest.mark.parametrize(
     "method, suffix",
-    [("get", ""), ("get", "/steps"), ("get", "/events"), ("post", "/cancel")],
+    [
+        ("get", ""),
+        ("get", "/steps"),
+        ("get", "/events"),
+        ("get", "/plan"),
+        ("get", "/evidence"),
+        ("post", "/cancel"),
+    ],
 )
 def test_other_clients_runs_are_not_found(
     agent_app, agent_client, agent_settings, method, suffix

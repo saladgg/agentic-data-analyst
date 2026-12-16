@@ -376,3 +376,171 @@ def test_writes_without_the_lease_are_refused(store):
         store.save_plan(run, single_question_plan("q"), "worker-b")
     with pytest.raises(StaleRunError):
         store.start_step(run, step, 0, "worker-b")
+
+
+# ---------------------------------------------------------------------------
+# Plans and evidence (agent backlog PLAN-4, EVD-1)
+# ---------------------------------------------------------------------------
+
+
+def make_evidence(run, step_id="s1", size=100, **overrides):
+    from ai_bi_analytics.agent.models import Column, Evidence
+
+    values = {
+        "id": f"00000000-0000-0000-0000-{size:012d}",
+        "run_id": run.id,
+        "client_id": run.client_id,
+        "step_id": step_id,
+        "question": "Revenue per month?",
+        "sql": "SELECT 1",
+        "assumptions": ("a",),
+        "columns": (Column("month", "text"), Column("revenue", "number")),
+        "rows": ({"month": "2025-07", "revenue": "1.50"},),
+        "row_count": 1,
+        "truncated": False,
+        "source": "llm",
+        "executed_at": datetime(2025, 12, 1, tzinfo=UTC),
+        "scope_fingerprint": "scope",
+        "context_fingerprint": "context",
+        "sql_model": "model-x",
+        "size_bytes": size,
+        "created_at": datetime(2025, 12, 1, tzinfo=UTC),
+        "roles": {"period": "month", "measure": "revenue"},
+    }
+    values.update(overrides)
+    return Evidence(**values)
+
+
+def planning(store):
+    run = store.claim(OWNER, run_id=submit(store).id)
+    return store.transition(run, RunStatus.PLANNING, OWNER)
+
+
+def test_plans_are_versioned_with_reasons_and_their_cost(store):
+    run = planning(store)
+
+    run = store.save_plan(run, single_question_plan("q"), OWNER, input_tokens=7)
+    second = Plan((PlanStep("s2", "ask_data", {"question": "q2"}, ("s1",)),))
+    run = store.save_plan(
+        run, second, OWNER, reason="s1 failed", input_tokens=3, output_tokens=2
+    )
+
+    assert run.plan_version == 2 and run.replans == 1 and run.plan == second
+    assert (run.usage.input_tokens, run.usage.output_tokens) == (10, 2)
+    first, latest = store.list_plans("acme", run.id)
+    assert (first.version, first.reason) == (1, None)
+    assert (latest.version, latest.reason, latest.plan) == (2, "s1 failed", second)
+    payloads = [
+        e.payload for e in store.list_events("acme", run.id) if e.type == "plan"
+    ]
+    assert payloads[1] == {
+        "version": 2,
+        "steps": [{"id": "s2", "tool": "ask_data"}],
+        "input_tokens": 3,
+        "output_tokens": 2,
+    }
+    limited = store.save_plan(run, Plan((), limitation="none"), OWNER)
+    assert limited.plan.limitation == "none"
+    assert store.list_events("acme", run.id)[-1].payload["limitation"] is True
+
+
+def test_usage_outside_a_step_is_charged(store):
+    run = planning(store)
+
+    run = store.add_usage(run, OWNER, input_tokens=4, output_tokens=1)
+
+    assert store.reload(run).usage.tokens == 5
+
+
+def test_evidence_is_stored_and_listed_without_rows(store):
+    run = planning(store)
+    evidence = make_evidence(run)
+
+    assert store.add_evidence(run, OWNER, evidence, max_run_bytes=1000)
+
+    (listed,) = store.list_evidence("acme", run.id)
+    assert listed.rows == () and listed.roles == evidence.roles
+    assert store.get_evidence("acme", run.id, evidence.id) == evidence
+    assert store.run_evidence(run) == [evidence]
+
+
+def test_evidence_past_the_run_cap_is_refused(store):
+    run = planning(store)
+
+    assert store.add_evidence(
+        run, OWNER, make_evidence(run, size=600), max_run_bytes=1000
+    )
+    assert not store.add_evidence(
+        run, OWNER, make_evidence(run, size=500), max_run_bytes=1000
+    )
+    assert len(store.list_evidence("acme", run.id)) == 1
+
+
+def test_evidence_needs_the_lease(store):
+    run = planning(store)
+
+    with pytest.raises(StaleRunError):
+        store.add_evidence(run, "worker-b", make_evidence(run), max_run_bytes=1000)
+
+
+def test_evidence_and_plans_are_scoped_to_the_client(store):
+    from ai_bi_analytics.core.errors import EvidenceNotFoundError
+
+    run = planning(store)
+    evidence = make_evidence(run)
+    store.add_evidence(run, OWNER, evidence, max_run_bytes=1000)
+
+    for read in (
+        lambda: store.list_plans("intruder", run.id),
+        lambda: store.list_evidence("intruder", run.id),
+        lambda: store.get_evidence("intruder", run.id, evidence.id),
+    ):
+        with pytest.raises(RunNotFoundError):
+            read()
+    with pytest.raises(EvidenceNotFoundError):
+        store.get_evidence("acme", run.id, "00000000-0000-0000-0000-000000000000")
+    other = store.claim(OWNER, run_id=submit(store).id)
+    with pytest.raises(EvidenceNotFoundError):  # another run of the same client
+        store.get_evidence("acme", other.id, evidence.id)
+
+
+def test_failed_steps_are_listed_for_replanning(store):
+    run = planning(store)
+    run = store.save_plan(run, single_question_plan("q"), OWNER)
+    run = store.transition(run, RunStatus.EXECUTING, OWNER)
+    step = run.plan.steps[0]
+    store.start_step(run, step, 0, OWNER)
+    store.finish_step(
+        run,
+        step,
+        OWNER,
+        status=StepStatus.FAILED,
+        input_tokens=0,
+        output_tokens=0,
+        error_code="query_failed",
+        error_message="no",
+    )
+
+    (failed,) = store.failed_steps(run)
+
+    assert (failed.step_id, failed.error_code) == ("s1", "query_failed")
+
+
+@pytest.mark.parametrize("table", ["plans", "evidence"])
+def test_plans_and_evidence_are_insert_only(store, table):
+    from sqlalchemy import delete, update
+
+    run = planning(store)
+    run = store.save_plan(run, single_question_plan("q"), OWNER)
+    store.add_evidence(run, OWNER, make_evidence(run), max_run_bytes=1000)
+    target = getattr(store.tables, table)
+
+    for statement in (
+        update(target).values(client_id="intruder"),
+        delete(target),
+    ):
+        with (
+            pytest.raises(Exception, match="insert-only"),
+            store.engine.begin() as conn,
+        ):
+            conn.execute(statement)

@@ -14,6 +14,7 @@ context or self-correction are measured rather than guessed.
 | [`replay.toml`](replay.toml) | Recorded model answers for the deterministic run |
 | [`scoring.py`](scoring.py) | Result comparison |
 | [`run.py`](run.py) | The runner (`python -m evals.run --help`) |
+| [`agent_cases.toml`](agent_cases.toml), [`agent_run.py`](agent_run.py) | Analysis-run cases and their runner (below) |
 
 ## Running it
 
@@ -69,6 +70,36 @@ A case passes when the pipeline's rows match the reference query's:
 
 If a question needs data the shop doesn't have, extend `dataset.py`; the
 reference queries recompute their expected rows on every run.
+
+## Analysis runs
+
+`agent_cases.toml` holds objectives for the agent (agent backlog EVAL-1).
+Each runs as a real analysis run, executed inline: the planner, plan
+validation, the tools, the result contract, evidence and re-planning all
+run, against the seeded shop. A case checks the run's final status, how
+many times it re-planned, whether it reported a limitation, and each piece
+of evidence: the roles its columns play and its rows, against a reference
+query (`sql`, or a `fact` from `facts.toml`) with the scoring above.
+
+```bash
+make eval-agent-replay   # recorded plans and SQL: deterministic, must score 100%
+make eval-agent          # the real model (LLM_PLAN_MODEL, LLM_SQL_MODEL)
+```
+
+In replay, the planner's answers come from the case's `plans` in order,
+and SQL generation's from its `sql` table, keyed by the sub-question's
+first line, so a contract retry (which appends why the last answer didn't
+fit) takes the next recorded answer. The cases cover a two-question plan,
+a three-step plan that starts with `describe_scope`, a result with the
+wrong shape fixed by the rephrase, a re-plan after a query that kept
+failing, and an objective the data can't answer.
+
+The cases use Postgres date functions, so they need a Postgres
+`EVAL_DATABASE_URL` (`make test-postgres` and CI run them);
+`tests/test_agent_evals.py` runs the same machinery on SQLite with a small
+portable cases file. The nightly workflow runs `make eval-agent` after the
+golden questions; it fails below 60% (`EVAL_AGENT_MIN_ACCURACY`) and
+uploads `eval-agent-report.json`.
 
 ## The planted story
 

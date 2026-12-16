@@ -280,8 +280,8 @@ ai_bi_analytics/
 
 ```
 queued ─► planning ─► [awaiting_approval] ─► executing ─► analysing ─► reporting ─► completed
-             │  ▲                                │   │                        
-             │  └──────── replanning ◄───────────┘   │                         
+             │  ▲                                │   │
+             │  └──────── replanning ◄───────────┘   │
              └─► needs_input (clarification) ─► planning
 any non-terminal ─► cancelled | failed     (terminal: completed, failed, cancelled)
 ```

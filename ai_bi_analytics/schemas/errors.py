@@ -17,7 +17,7 @@ class ErrorResponse(BaseModel):
             "query_too_expensive, invalid_cursor, llm_unavailable, "
             "dependency_unavailable, query_timeout, request_too_large, "
             "run_not_found, run_not_cancellable, too_many_active_runs, "
-            "idempotency_conflict."
+            "idempotency_conflict, evidence_not_found."
         )
     )
     request_id: str = Field(description="Matches the X-Request-ID header and the logs.")
@@ -53,7 +53,10 @@ QUERY_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 RUN_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: _error("Missing or unknown API key (unauthorized)."),
-    404: _error("No such run for this client (run_not_found)."),
+    404: _error(
+        "No such run for this client (run_not_found), or no such evidence "
+        "in it (evidence_not_found)."
+    ),
     409: _error("The run has already finished (run_not_cancellable)."),
     413: _error("Request body too large (request_too_large)."),
     422: _error(

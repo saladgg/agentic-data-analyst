@@ -1,0 +1,38 @@
+"""
+The tools a plan's steps call (agent backlog TOOL-1 to TOOL-4).
+
+Every tool is read-only (the registry refuses anything else), takes a
+validated input model, and does its work only through the ``ToolContext``
+the runner builds from the run row.
+"""
+
+from ai_bi_analytics.agent.tools.ask_data import AskData
+from ai_bi_analytics.agent.tools.base import (
+    REPLANNABLE,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolErrorCode,
+    ToolRegistry,
+    tool_error,
+)
+from ai_bi_analytics.agent.tools.scope import DescribeScope
+
+
+def default_registry() -> ToolRegistry:
+    """The tools a planner may use."""
+    return ToolRegistry([DescribeScope(), AskData()])
+
+
+__all__ = [
+    "REPLANNABLE",
+    "AskData",
+    "DescribeScope",
+    "Tool",
+    "ToolContext",
+    "ToolError",
+    "ToolErrorCode",
+    "ToolRegistry",
+    "default_registry",
+    "tool_error",
+]
