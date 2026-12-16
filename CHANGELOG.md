@@ -1,6 +1,51 @@
 # CHANGELOG
 
 
+## v1.6.0 (2026-12-16)
+
+### Features
+
+- **agent**: Planned multi-step investigations (agentic data analyst phase 2)
+  ([#22](https://github.com/saladgg/ai-bi-analytics/pull/22),
+  [`e791ffc`](https://github.com/saladgg/ai-bi-analytics/commit/e791ffc2ee2b775347f48823676378ad978e8eef))
+
+* ci: run the checks on PRs only; gate releases on the merged PR's checks
+
+A merge to main is the commit its PR already checked, so lint-test, docker-build and secret-scan no
+  longer re-run on the push. On main only release-gate runs: it finds the PR the commit was merged
+  from and requires that PR's three checks to have succeeded (main has no branch protection),
+  refusing direct pushes. release.yaml still triggers off CI succeeding.
+
+* build(hooks): run the Postgres suite, eval replay and wheel smoke on push
+
+- scripts/ci-postgres.sh (`make test-postgres`): a throwaway postgres:18 with the shipped role
+  scripts, the integration suite (no skips) and eval replay, as CI runs them. Skips with a note
+  without Docker. - scripts/wheel-smoke.sh (`make wheel-smoke`), also used by CI. - pip-audit runs
+  on push only when uv.lock or pyproject.toml changed. - ruff now covers evals/ (it was outside
+  `include`, so CI never linted it); fix the one unsorted import it found.
+
+* feat(agent): planned multi-step investigations (agentic data analyst phase 2)
+
+A run is now planned by the model, checked by code and executed through read-only tools, re-planning
+  when a step fails in a way another question may avoid.
+
+- Planner (PLAN-1..3): LLMClient.plan with LLM_PLAN_MODEL and a strict analysis_plan schema; static
+  rules, everything else in untrusted blocks; tolerant parsing; deterministic validation (tools,
+  inputs, dependencies, cycles, reused ids, step/ask_data/token budget) with one re-prompt, then
+  plan_invalid. An empty plan with a limitation completes the run. - Tools (TOOL-1..4): a registry
+  of read-only tools with a closed error set; describe_scope (the client's narrowed scope via the
+  new public QueryPipeline.scope); ask_data (a question, never SQL, through the audited pipeline)
+  with a result contract on period/segment/measure roles, one rephrase, then contract_mismatch. -
+  Evidence (EVD-1..3): insert-only agent.plans and agent.evidence (migration 0002, triggers refuse
+  UPDATE/DELETE), per-run byte cap, full provenance; cache entries carry executed_at and
+  QueryResponse gains source/executed_at; bounded Decimal-exact summaries for the planner. - Runner
+  (PLAN-4): topological execution, bounded re-planning (AGENT_MAX_REPLANS) with evidence and failure
+  summaries, renumbered step ids, resume-safe replanning. - API (RUN-9): GET /runs/{id}/plan,
+  /evidence, /evidence/{eid}, all client-scoped; RunResponse gains plan_version and limitation. -
+  Evals (EVAL-1): evals/agent_cases.toml and evals/agent_run.py with a task-aware replay provider;
+  make eval-agent-replay in CI, the push hook and test-postgres; make eval-agent nightly.
+
+
 ## v1.5.0 (2026-12-14)
 
 ### Features
