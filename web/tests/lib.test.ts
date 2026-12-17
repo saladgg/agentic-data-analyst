@@ -9,7 +9,7 @@ import {
   type Step,
 } from "@/lib/api";
 import { answerChart, inOrder, themed } from "@/lib/chart";
-import { dayText, timeText, today } from "@/lib/dates";
+import { dayText, timeLeft, timeText, today } from "@/lib/dates";
 import { derivation } from "@/lib/derivation";
 import { follow, progress } from "@/lib/runs";
 import { leadChart } from "@/lib/report";
@@ -207,6 +207,13 @@ it("writes dates in UTC", () => {
   expect(dayText("2025-12-31")).toBe("31 Dec 2025");
   expect(timeText("2026-01-02T23:59:10Z")).toBe("2 Jan 2026, 23:59 UTC");
   expect(today()).toMatch(/^\d{4}-\d\d-\d\d$/);
+});
+
+it("says how long is left", () => {
+  const now = Date.parse("2026-01-02T10:00:00Z");
+  expect(timeLeft("2026-01-02T13:59:30Z", now)).toBe("4 h 0 min");
+  expect(timeLeft("2026-01-02T10:00:20Z", now)).toBe("1 min");
+  expect(timeLeft("2026-01-02T10:00:00Z", now)).toBeNull();
 });
 
 it("describes a plan's steps and how far each is", () => {

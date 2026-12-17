@@ -17,14 +17,17 @@ MIN_QUESTION_LENGTH = 3
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
-def clean_user_text(value: str, field: str, max_length: int) -> str:
+def clean_user_text(
+    value: str, field: str, max_length: int, *, min_length: int = MIN_QUESTION_LENGTH
+) -> str:
     """
     Removes control characters and checks the length of text that goes
-    into an LLM prompt (audit SEC-6). Shared by questions and objectives.
+    into an LLM prompt (audit SEC-6). Shared by questions, objectives and
+    answers.
     """
     value = _CONTROL_CHARS.sub("", value).strip()
-    if len(value) < MIN_QUESTION_LENGTH:
-        raise ValueError(f"{field} must be at least {MIN_QUESTION_LENGTH} characters")
+    if len(value) < min_length:
+        raise ValueError(f"{field} must be at least {min_length} characters")
     if len(value) > max_length:
         raise ValueError(f"{field} must be at most {max_length} characters")
     return value

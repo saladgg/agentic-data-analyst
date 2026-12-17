@@ -24,7 +24,7 @@ jobs:
   eval:
     name: Golden questions (real model)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     services:
       postgres:
@@ -69,8 +69,8 @@ jobs:
         run: make eval
 
       - name: Evaluate analysis runs
-        # Runs even when the golden questions fell short, so both reports
-        # are there to compare.
+        # Runs even when the golden questions fell short: it compares itself
+        # with their report. Fails on evals/thresholds.toml.
         if: (success() || failure()) && env.OPENAI_API_KEY != ''
         run: make eval-agent
 
@@ -83,4 +83,4 @@ jobs:
             eval-report.json
             eval-agent-report.json
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90

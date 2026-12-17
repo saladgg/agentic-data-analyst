@@ -1,14 +1,14 @@
 """
 Run state (agent backlog RUN-2, RUN-3; decisions D-3, D-4, D-9).
 
-Runs, their plans, steps, evidence, metrics, findings, reports and event
-history live in the ``agent`` schema, reached through a role that can't read
+Runs, their plans, steps, evidence, metrics, findings, reports, approvals
+and event history live in the ``agent`` schema, reached through a role that can't read
 business data or the audit log
 (``example/agent_role.sql``). The tables are created by the Alembic
 migrations in ``agent/migrations`` (``python -m ai_bi_analytics.agent.migrate``);
 ``agent_tables`` must match them, and a test checks that it does.
 
-Two kinds of access:
+Three kinds of access:
 
 - **Client reads** (the API) always take the client id and filter by it.
   Another client's run is "not found", never "forbidden" (invariant I-3).
@@ -17,6 +17,10 @@ Two kinds of access:
   every state change is conditional on still holding it, so a worker
   that stalled and lost its lease can't change a run another worker
   resumed.
+- **Waits** (HITL-1, HITL-2) are entered by the runner, which gives up its
+  lease, and left only here, by ``answer``, ``decide``, ``request_cancel``
+  or ``expire_waits``. Each is conditional on the run still waiting, so of
+  two at once only one counts. A worker can't claim a waiting run.
 
 Everything here is SQLAlchemy Core and runs on SQLite (the unit tests)
 as well as Postgres. On Postgres, claiming uses ``FOR UPDATE SKIP LOCKED``;
@@ -29,7 +33,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import (
     JSON,
@@ -51,6 +55,8 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     case,
+    delete,
+    false,
     func,
     insert,
     literal,
@@ -67,7 +73,12 @@ from ai_bi_analytics.agent.models import (
     ACTIVE,
     ASK_DATA,
     TERMINAL,
+    WAITING,
+    Approval,
+    ApprovalKind,
     Caveat,
+    Clarification,
+    Decision,
     Denominator,
     Evidence,
     Finding,
@@ -76,24 +87,32 @@ from ai_bi_analytics.agent.models import (
     Plan,
     PlanStep,
     PlanVersion,
+    Question,
     Run,
+    RunErrorCode,
     RunEvent,
     RunStatus,
     RunUsage,
     Step,
     StepStatus,
+    TaskUsage,
     Undefined,
     Unit,
     check_transition,
 )
 from ai_bi_analytics.agent.models import Column as EvidenceColumn
 from ai_bi_analytics.agent.report.models import Profile, Report
+from ai_bi_analytics.agent.spend import Task
 from ai_bi_analytics.core.errors import (
+    ApprovalNotFoundError,
     EvidenceNotFoundError,
     IdempotencyConflictError,
+    InvalidAnswersError,
     ReportNotFoundError,
     RunNotCancellableError,
+    RunNotFinishedError,
     RunNotFoundError,
+    RunNotWaitingError,
     TooManyActiveRunsError,
 )
 
@@ -102,6 +121,10 @@ Json = JSON().with_variant(JSONB(), "postgresql")
 JsonOrNull = JSON(none_as_null=True).with_variant(
     JSONB(none_as_null=True), "postgresql"
 )
+# Waits ended per expire_waits call; the rest go in the next one.
+EXPIRE_BATCH = 100
+# Runs deleted per purge_finished call.
+PURGE_BATCH = 100
 EventId = BigInteger().with_variant(Integer, "sqlite")
 
 
@@ -116,12 +139,17 @@ class AgentTables:
     metrics: Table
     findings: Table
     reports: Table
+    clarifications: Table
+    approvals: Table
 
 
 def agent_tables(schema: str | None) -> AgentTables:
     """The agent schema. Must match the migrations (tests check it)."""
     metadata = MetaData(schema=schema)
     prefix = f"{schema}." if schema else ""
+    # Deleting a run deletes the rest of it (migration 0006); on SQLite, which
+    # can't change a foreign key, the store does.
+    on_delete = "CASCADE" if schema else None
     runs = Table(
         "runs",
         metadata,
@@ -149,6 +177,11 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("lease_expires_at", DateTime(timezone=True)),
         Column("lease_expiries", Integer, nullable=False),
         Column("trace_context", Json),
+        Column("plan_approval", Boolean, nullable=False, server_default=false()),
+        Column("waiting_since", DateTime(timezone=True)),
+        Column("wait_expires_at", DateTime(timezone=True)),
+        Column("waited_seconds", Integer, nullable=False, server_default="0"),
+        Column("task_usage", JsonOrNull),
         UniqueConstraint(
             "client_id", "idempotency_key", name="runs_client_idempotency_key"
         ),
@@ -174,7 +207,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("output_tokens", Integer, nullable=False),
         PrimaryKeyConstraint("run_id", "step_id", name="steps_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="steps_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="steps_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     events = Table(
@@ -188,7 +224,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("type", String(40), nullable=False),
         Column("payload", Json, nullable=False),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="run_events_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="run_events_run_id_fkey",
+            ondelete=on_delete,
         ),
         Index("run_events_run_id_idx", "run_id", "id"),
     )
@@ -205,7 +244,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "version", name="plans_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="plans_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="plans_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # Query results a run relied on (EVD-1), immutable like plans.
@@ -233,7 +275,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("size_bytes", Integer, nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="evidence_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="evidence_run_id_fkey",
+            ondelete=on_delete,
         ),
         Index("evidence_run_id_idx", "run_id", "created_at"),
     )
@@ -264,7 +309,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "id", name="metrics_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="metrics_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="metrics_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # What the metrics show (VAL-1), written once, with the validation's verdict.
@@ -286,7 +334,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "id", name="findings_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="findings_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="findings_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # The report as data (RPT-1), rendered on demand.
@@ -303,11 +354,72 @@ def agent_tables(schema: str | None) -> AgentTables:
             "run_id", "profile", "report_version", name="reports_pkey"
         ),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="reports_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="reports_run_id_fkey",
+            ondelete=on_delete,
+        ),
+    )
+    # What a run asked before planning (HITL-1). Changed once, by the answer:
+    # a trigger refuses any later UPDATE (migration 0005).
+    clarifications = Table(
+        "clarifications",
+        metadata,
+        Column("run_id", String(36), nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("questions", Json, nullable=False),
+        Column("asked_at", DateTime(timezone=True), nullable=False),
+        Column("expires_at", DateTime(timezone=True), nullable=False),
+        Column("answers", JsonOrNull),
+        Column("answered_at", DateTime(timezone=True)),
+        Column("answered_by", String(64)),
+        PrimaryKeyConstraint("run_id", name="clarifications_pkey"),
+        ForeignKeyConstraint(
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="clarifications_run_id_fkey",
+            ondelete=on_delete,
+        ),
+    )
+    # Plans put to a person (HITL-2), changed once, by the decision.
+    approvals = Table(
+        "approvals",
+        metadata,
+        Column("id", String(36), nullable=False),
+        Column("run_id", String(36), nullable=False),
+        Column("client_id", String(64), nullable=False),
+        Column("kind", String(16), nullable=False),
+        Column("reason", Text, nullable=False),
+        Column("plan_version", Integer, nullable=False),
+        Column("plan", Json, nullable=False),
+        Column("estimated_tokens", Integer, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        Column("expires_at", DateTime(timezone=True), nullable=False),
+        Column("decision", String(16)),
+        Column("decided_by", String(64)),
+        Column("decided_at", DateTime(timezone=True)),
+        Column("comment", Text),
+        PrimaryKeyConstraint("id", name="approvals_pkey"),
+        UniqueConstraint("run_id", "plan_version", name="approvals_run_plan_key"),
+        ForeignKeyConstraint(
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="approvals_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     return AgentTables(
-        metadata, runs, steps, events, plans, evidence, metrics, findings, reports
+        metadata,
+        runs,
+        steps,
+        events,
+        plans,
+        evidence,
+        metrics,
+        findings,
+        reports,
+        clarifications,
+        approvals,
     )
 
 
@@ -334,6 +446,7 @@ class NewRun:
     idempotency_key: str | None = None
     request_hash: str | None = None
     trace_context: dict[str, str] | None = None
+    plan_approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -437,6 +550,8 @@ class RunStore:
                 plan_version=0,
                 lease_expiries=0,
                 trace_context=new.trace_context or {},
+                plan_approval=new.plan_approval,
+                waited_seconds=0,
             )
         )
         self._event(conn, run_id, new.client_id, "status", {"to": "queued"}, now)
@@ -673,7 +788,8 @@ class RunStore:
 
     def request_cancel(self, client_id: str, run_id: str) -> Run:
         """
-        A queued run that no worker holds is cancelled at once. Otherwise the
+        A queued run that no worker holds, or one waiting for a person, is
+        cancelled at once. Otherwise the
         request is recorded, and the runner stops before its next step or
         LLM call.
 
@@ -686,6 +802,11 @@ class RunStore:
             run = self._load(conn, run_id, client_id)
             if run.is_terminal:
                 raise RunNotCancellableError()
+            if run.status in WAITING and self._end_wait(
+                conn, run, RunStatus.CANCELLED, now, cancel_requested_at=now
+            ):
+                self._settle_approval(conn, run, Decision.WITHDRAWN, now)
+                return self._load(conn, run_id, client_id)
             cancelled_now = conn.execute(
                 update(runs)
                 .where(
@@ -719,19 +840,295 @@ class RunStore:
             return self._load(conn, run_id, client_id)
 
     # ------------------------------------------------------------------
+    # Deleting (RELY-4). A run goes whole, once finished, or not at all.
+    # ------------------------------------------------------------------
+
+    def delete_run(self, client_id: str, run_id: str) -> None:
+        """
+        Deletes a finished run and everything stored for it.
+
+        Raises:
+            RunNotFoundError, RunNotFinishedError.
+        """
+        with self.engine.begin() as conn:
+            if not self._load(conn, run_id, client_id).is_terminal:
+                raise RunNotFinishedError()
+            self._delete(conn, [run_id])
+
+    def purge_finished(self, before: datetime) -> int:
+        """
+        Deletes up to PURGE_BATCH runs, of any client, that finished before
+        ``before``, oldest first; returns how many.
+        """
+        runs = self.tables.runs
+        with self.engine.begin() as conn:
+            old = conn.execute(
+                select(runs.c.id)
+                .where(
+                    runs.c.status.in_([s.value for s in TERMINAL]),
+                    runs.c.finished_at < before,
+                )
+                .order_by(runs.c.finished_at, runs.c.id)
+                .limit(PURGE_BATCH)
+                .with_for_update(skip_locked=True)
+            ).scalars()
+            ids = list(old)
+            if ids:
+                self._delete(conn, ids)
+        return len(ids)
+
+    def _delete(self, conn: Connection, run_ids: list[str]) -> None:
+        runs = self.tables.runs
+        conn.execute(delete(runs).where(runs.c.id.in_(run_ids)))
+        # Postgres deletes the rest with the run (ON DELETE CASCADE), as the
+        # tables' owner: this role may delete nothing but runs.
+        if self.engine.dialect.name == "postgresql":  # pragma: no cover
+            return
+        for table in self.tables.metadata.tables.values():
+            if table is not runs:
+                conn.execute(delete(table).where(table.c.run_id.in_(run_ids)))
+
+    # ------------------------------------------------------------------
+    # Waiting for a person (HITL-1, HITL-2). Lock order: run, then the rest.
+    # ------------------------------------------------------------------
+
+    def get_clarification(self, client_id: str, run_id: str) -> Clarification | None:
+        """What the run asked; None if it asked nothing."""
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            return self._clarification(conn, run_id)
+
+    def _clarification(self, conn: Connection, run_id: str) -> Clarification | None:
+        table = self.tables.clarifications
+        row = (
+            conn.execute(select(table).where(table.c.run_id == run_id))
+            .mappings()
+            .first()
+        )
+        return None if row is None else _clarification(row)
+
+    def list_approvals(self, client_id: str, run_id: str) -> list[Approval]:
+        """Every approval the run asked for, oldest first."""
+        table = self.tables.approvals
+        with self.engine.connect() as conn:
+            self._load(conn, run_id, client_id)
+            rows = conn.execute(
+                select(table)
+                .where(table.c.run_id == run_id, table.c.client_id == client_id)
+                .order_by(table.c.plan_version)
+            ).mappings()
+            return [_approval(row) for row in rows]
+
+    def answer(
+        self, client_id: str, run_id: str, answers: Sequence[str], *, by: str
+    ) -> Run:
+        """
+        Stores the answers and sends the run back to planning.
+
+        Raises:
+            RunNotFoundError: unknown run, or another client's.
+            RunNotWaitingError: it isn't waiting for answers (any more).
+            InvalidAnswersError: not one answer per question.
+        """
+        table = self.tables.clarifications
+        now = self.clock()
+        with self.engine.begin() as conn:
+            run = self._load(conn, run_id, client_id)
+            if run.status is not RunStatus.NEEDS_INPUT:
+                raise RunNotWaitingError()
+            asked = cast(Clarification, self._clarification(conn, run_id))
+            if len(answers) != len(asked.questions):
+                raise InvalidAnswersError()
+            if not self._end_wait(conn, run, RunStatus.PLANNING, now):
+                raise RunNotWaitingError()
+            conn.execute(
+                update(table)
+                .where(table.c.run_id == run_id)
+                .values(answers=list(answers), answered_at=now, answered_by=by)
+            )
+            self._event(
+                conn, run_id, client_id, "clarification_answered", {"by": by}, now
+            )
+            return self._load(conn, run_id, client_id)
+
+    def decide(
+        self,
+        client_id: str,
+        run_id: str,
+        approval_id: str,
+        *,
+        approve: bool,
+        by: str,
+        comment: str | None = None,
+    ) -> tuple[Run, Approval]:
+        """
+        Approving sends the run on to execute the plan it was shown with;
+        rejecting cancels it. Either happens once.
+
+        Raises:
+            RunNotFoundError, ApprovalNotFoundError
+            RunNotWaitingError: decided already, expired or cancelled.
+        """
+        table = self.tables.approvals
+        now = self.clock()
+        decision = Decision.APPROVED if approve else Decision.REJECTED
+        with self.engine.begin() as conn:
+            run = self._load(conn, run_id, client_id)
+            found = conn.execute(
+                select(table.c.plan_version).where(
+                    table.c.id == approval_id, table.c.run_id == run_id
+                )
+            ).scalar_one_or_none()
+            if found is None:
+                raise ApprovalNotFoundError()
+            # An approval of an earlier plan is never the one waited for.
+            waiting = (
+                run.status is RunStatus.AWAITING_APPROVAL and found == run.plan_version
+            )
+            if approve:
+                ended = waiting and self._end_wait(conn, run, RunStatus.EXECUTING, now)
+            else:
+                ended = waiting and self._end_wait(
+                    conn,
+                    run,
+                    RunStatus.CANCELLED,
+                    now,
+                    error_code=RunErrorCode.APPROVAL_REJECTED.value,
+                    error_message="The plan was rejected, so it wasn't run.",
+                )
+            if not ended:
+                raise RunNotWaitingError()
+            self._settle_approval(conn, run, decision, now, by=by, comment=comment)
+            row = (
+                conn.execute(select(table).where(table.c.id == approval_id))
+                .mappings()
+                .one()
+            )
+            return self._load(conn, run_id, client_id), _approval(row)
+
+    def expire_waits(self) -> list[tuple[Run, ApprovalKind | None]]:
+        """
+        Cancels the runs that waited too long. Returns each with the kind of
+        approval it waited for (None: for answers).
+        """
+        runs = self.tables.runs
+        now = self.clock()
+        expired: list[tuple[Run, ApprovalKind | None]] = []
+        with self.engine.begin() as conn:
+            rows = conn.execute(
+                select(runs)
+                .where(
+                    runs.c.status.in_([s.value for s in WAITING]),
+                    runs.c.wait_expires_at <= now,
+                )
+                .order_by(runs.c.wait_expires_at, runs.c.id)
+                .limit(EXPIRE_BATCH)
+                .with_for_update(skip_locked=True)
+            ).mappings()
+            for run in [_run(row) for row in rows]:
+                asked = run.status is RunStatus.NEEDS_INPUT
+                ended = self._end_wait(
+                    conn,
+                    run,
+                    RunStatus.CANCELLED,
+                    now,
+                    error_code=RunErrorCode.INPUT_EXPIRED.value
+                    if asked
+                    else RunErrorCode.APPROVAL_EXPIRED.value,
+                    error_message="Nobody answered the questions in time."
+                    if asked
+                    else "Nobody approved the plan in time.",
+                )
+                # Lost a race for the row; on Postgres, its lock prevents it.
+                if not ended:  # pragma: no cover
+                    continue
+                kind = self._settle_approval(conn, run, Decision.EXPIRED, now)
+                expired.append((self._load(conn, run.id, run.client_id), kind))
+        return expired
+
+    def _end_wait(
+        self,
+        conn: Connection,
+        run: Run,
+        target: RunStatus,
+        now: datetime,
+        **values: Any,
+    ) -> bool:
+        """
+        Moves a waiting run on. False, and nothing changed, when it isn't
+        waiting as ``run`` says any more, or its time is up (only
+        cancelling is possible then).
+        """
+        check_transition(run.status, target)
+        runs = self.tables.runs
+        since = cast(datetime, run.waiting_since)
+        if target in TERMINAL:
+            values["finished_at"] = now
+        query = update(runs).where(
+            runs.c.id == run.id,
+            runs.c.status == run.status.value,
+            runs.c.plan_version == run.plan_version,
+        )
+        if target is not RunStatus.CANCELLED:
+            query = query.where(runs.c.wait_expires_at > now)
+        changed = conn.execute(
+            query.values(
+                status=target.value,
+                updated_at=now,
+                waiting_since=None,
+                wait_expires_at=None,
+                waited_seconds=run.waited_seconds + int((now - since).total_seconds()),
+                **values,
+            )
+        ).rowcount
+        if changed:
+            payload: dict[str, Any] = {"from": run.status.value, "to": target.value}
+            if values.get("error_code"):
+                payload["error_code"] = values["error_code"]
+            self._event(conn, run.id, run.client_id, "status", payload, now)
+        return bool(changed)
+
+    def _settle_approval(
+        self,
+        conn: Connection,
+        run: Run,
+        decision: Decision,
+        now: datetime,
+        *,
+        by: str | None = None,
+        comment: str | None = None,
+    ) -> ApprovalKind | None:
+        """Records how the open approval ended. None: the run has none."""
+        table = self.tables.approvals
+        is_open = and_(table.c.run_id == run.id, table.c.decision.is_(None))
+        row = conn.execute(select(table.c.id, table.c.kind).where(is_open)).first()
+        if row is None:
+            return None
+        conn.execute(
+            update(table)
+            .where(table.c.id == row.id, is_open)
+            .values(
+                decision=decision.value, decided_by=by, decided_at=now, comment=comment
+            )
+        )
+        payload = {"approval_id": row.id, "decision": decision.value, "by": by}
+        self._event(conn, run.id, run.client_id, "approval_decided", payload, now)
+        return ApprovalKind(row.kind)
+
+    # ------------------------------------------------------------------
     # Runner side: claimed runs, writes conditional on the lease
     # ------------------------------------------------------------------
 
     def claim(self, owner: str, *, run_id: str | None = None) -> Run | None:
         """
         Leases the oldest unfinished run nobody holds (or whose lease
-        expired), or ``run_id`` only. Taking over an expired lease counts
-        towards ``lease_expiries``.
+        expired) and that isn't waiting for a person, or ``run_id`` only.
+        Taking over an expired lease counts towards ``lease_expiries``.
         """
         runs = self.tables.runs
         now = self.clock()
         claimable = and_(
-            runs.c.status.in_([s.value for s in ACTIVE]),
+            runs.c.status.in_([s.value for s in ACTIVE - WAITING]),
             or_(runs.c.lease_owner.is_(None), runs.c.lease_expires_at < now),
         )
         candidate = (
@@ -763,6 +1160,26 @@ class RunStore:
                 return None
             row = conn.execute(select(runs).where(runs.c.id == found)).mappings().one()
             return _run(row)
+
+    def count_stuck(self, older_than: timedelta) -> int:
+        """
+        Unfinished runs, of any client, that nobody has worked on for that
+        long: not claimed, or their worker's lease ran out. Runs waiting for
+        a person aren't stuck.
+        """
+        runs = self.tables.runs
+        cutoff = self.clock() - older_than
+        stuck = and_(
+            runs.c.status.in_([s.value for s in ACTIVE - WAITING]),
+            or_(
+                and_(runs.c.lease_owner.is_(None), runs.c.updated_at < cutoff),
+                runs.c.lease_expires_at < cutoff,
+            ),
+        )
+        with self.engine.connect() as conn:
+            return conn.execute(
+                select(func.count()).select_from(runs).where(stuck)
+            ).scalar_one()
 
     def heartbeat(self, run: Run, owner: str) -> bool:
         """Extends the lease. False: the lease is gone (expired and taken)."""
@@ -883,12 +1300,12 @@ class RunStore:
         reason: str | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        cost: Decimal | None = None,
     ) -> Run:
         """
         Makes ``plan`` the run's current plan, as the next version, and
         charges the planner's tokens to the run.
         """
-        runs = self.tables.runs
         now = self.clock()
         version = run.plan_version + 1
         with self.engine.begin() as conn:
@@ -898,8 +1315,7 @@ class RunStore:
                 owner,
                 plan=plan.to_json(),
                 plan_version=version,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, Task.PLAN, input_tokens, output_tokens, cost),
                 updated_at=now,
             )
             conn.execute(
@@ -923,18 +1339,151 @@ class RunStore:
             self._event(conn, run.id, run.client_id, "plan", payload, now)
             return self._load(conn, run.id, run.client_id)
 
-    def add_usage(
-        self, run: Run, owner: str, *, input_tokens: int, output_tokens: int
+    def ask(
+        self,
+        run: Run,
+        owner: str,
+        questions: Sequence[Question],
+        *,
+        ttl: timedelta,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cost: Decimal | None = None,
     ) -> Run:
-        """Charges LLM spend outside a step (a planner call that failed)."""
+        """
+        Puts the planner's questions to the client and gives up the lease.
+
+        Raises:
+            StaleRunError: the lease was lost, or the run cancelled.
+        """
+        now = self.clock()
+        with self.engine.begin() as conn:
+            self._wait(
+                conn,
+                run,
+                RunStatus.NEEDS_INPUT,
+                owner,
+                now,
+                now + ttl,
+                **self._spent(conn, run, Task.PLAN, input_tokens, output_tokens, cost),
+            )
+            conn.execute(
+                insert(self.tables.clarifications).values(
+                    run_id=run.id,
+                    client_id=run.client_id,
+                    questions=[q.to_json() for q in questions],
+                    asked_at=now,
+                    expires_at=now + ttl,
+                )
+            )
+            payload = {
+                "about": [q.about.value for q in questions],
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+            }
+            self._event(
+                conn, run.id, run.client_id, "clarification_requested", payload, now
+            )
+            return self._load(conn, run.id, run.client_id)
+
+    def request_approval(
+        self,
+        run: Run,
+        owner: str,
+        *,
+        kind: ApprovalKind,
+        reason: str,
+        estimated_tokens: int,
+        ttl: timedelta,
+    ) -> Run:
+        """
+        Puts the run's current plan to the client and gives up the lease.
+
+        Raises:
+            StaleRunError: the lease was lost, or the run cancelled.
+        """
+        now = self.clock()
+        approval_id = str(uuid.uuid4())
+        plan = cast(Plan, run.plan)
+        with self.engine.begin() as conn:
+            self._wait(conn, run, RunStatus.AWAITING_APPROVAL, owner, now, now + ttl)
+            conn.execute(
+                insert(self.tables.approvals).values(
+                    id=approval_id,
+                    run_id=run.id,
+                    client_id=run.client_id,
+                    kind=kind.value,
+                    reason=reason,
+                    plan_version=run.plan_version,
+                    plan=plan.to_json(),
+                    estimated_tokens=estimated_tokens,
+                    created_at=now,
+                    expires_at=now + ttl,
+                )
+            )
+            payload = {
+                "approval_id": approval_id,
+                "kind": kind.value,
+                "plan_version": run.plan_version,
+                "estimated_tokens": estimated_tokens,
+            }
+            self._event(conn, run.id, run.client_id, "approval_requested", payload, now)
+            return self._load(conn, run.id, run.client_id)
+
+    def _wait(
+        self,
+        conn: Connection,
+        run: Run,
+        target: RunStatus,
+        owner: str,
+        now: datetime,
+        until: datetime,
+        **values: Any,
+    ) -> None:
+        check_transition(run.status, target)
         runs = self.tables.runs
+        changed = conn.execute(
+            update(runs)
+            .where(
+                runs.c.id == run.id,
+                runs.c.status == run.status.value,
+                runs.c.lease_owner == owner,
+                # A cancel recorded just now would otherwise wait with the
+                # run; the next worker to claim it carries it out.
+                runs.c.cancel_requested_at.is_(None),
+            )
+            .values(
+                status=target.value,
+                updated_at=now,
+                waiting_since=now,
+                wait_expires_at=until,
+                lease_owner=None,
+                lease_expires_at=None,
+                **values,
+            )
+        ).rowcount
+        if not changed:
+            raise StaleRunError(f"run {run.id} changed under {owner}")
+        payload = {"from": run.status.value, "to": target.value}
+        self._event(conn, run.id, run.client_id, "status", payload, now)
+
+    def add_usage(
+        self,
+        run: Run,
+        owner: str,
+        task: Task,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        cost: Decimal | None = None,
+    ) -> Run:
+        """Charges LLM spend outside a step (the narrator, a failed planner call)."""
         with self.engine.begin() as conn:
             self._update_held(
                 conn,
                 run,
                 owner,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, task, input_tokens, output_tokens, cost),
                 updated_at=self.clock(),
             )
             return self._load(conn, run.id, run.client_id)
@@ -1122,6 +1671,7 @@ class RunStore:
         status: StepStatus,
         input_tokens: int,
         output_tokens: int,
+        cost: Decimal | None = None,
         output: dict[str, Any] | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
@@ -1135,8 +1685,7 @@ class RunStore:
                 conn,
                 run,
                 owner,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, Task.SQL, input_tokens, output_tokens, cost),
                 ask_data_calls=runs.c.ask_data_calls + int(step.tool == ASK_DATA),
                 steps_completed=runs.c.steps_completed + int(completed),
                 updated_at=now,
@@ -1178,6 +1727,33 @@ class RunStore:
             )
 
     # ------------------------------------------------------------------
+
+    def _spent(
+        self,
+        conn: Connection,
+        run: Run,
+        task: Task,
+        input_tokens: int,
+        output_tokens: int,
+        cost: Decimal | None,
+    ) -> dict[str, Any]:
+        """The run's columns with this spend added, in total and by task."""
+        runs = self.tables.runs
+        if not (input_tokens or output_tokens):
+            return {}
+        stored = conn.execute(
+            select(runs.c.task_usage).where(runs.c.id == run.id).with_for_update()
+        ).scalar_one()
+        by_task = dict(stored or {})
+        spent = TaskUsage(input_tokens, output_tokens, cost)
+        if task.value in by_task:
+            spent = TaskUsage.from_json(by_task[task.value]) + spent
+        by_task[task.value] = spent.to_json()
+        return {
+            "input_tokens": runs.c.input_tokens + input_tokens,
+            "output_tokens": runs.c.output_tokens + output_tokens,
+            "task_usage": by_task,
+        }
 
     def _update_held(
         self, conn: Connection, run: Run, owner: str, **values: Any
@@ -1241,11 +1817,49 @@ def _run(row: RowMapping) -> Run:
             output_tokens=row["output_tokens"],
             ask_data_calls=row["ask_data_calls"],
             steps_completed=row["steps_completed"],
+            by_task={
+                task: TaskUsage.from_json(usage)
+                for task, usage in (row["task_usage"] or {}).items()
+            },
         ),
         lease_owner=row["lease_owner"],
         lease_expires_at=aware(row["lease_expires_at"]),
         lease_expiries=row["lease_expiries"],
         trace_context=dict(row["trace_context"] or {}),
+        plan_approval=bool(row["plan_approval"]),
+        waiting_since=aware(row["waiting_since"]),
+        wait_expires_at=aware(row["wait_expires_at"]),
+        waited_seconds=row["waited_seconds"],
+    )
+
+
+def _clarification(row: RowMapping) -> Clarification:
+    return Clarification(
+        questions=tuple(Question.from_json(q) for q in row["questions"]),
+        asked_at=aware(row["asked_at"]),  # type: ignore[arg-type]
+        expires_at=aware(row["expires_at"]),  # type: ignore[arg-type]
+        answers=None if row["answers"] is None else tuple(row["answers"]),
+        answered_at=aware(row["answered_at"]),
+        answered_by=row["answered_by"],
+    )
+
+
+def _approval(row: RowMapping) -> Approval:
+    return Approval(
+        id=row["id"],
+        run_id=row["run_id"],
+        client_id=row["client_id"],
+        kind=ApprovalKind(row["kind"]),
+        reason=row["reason"],
+        plan_version=row["plan_version"],
+        plan=Plan.from_json(row["plan"]),
+        estimated_tokens=row["estimated_tokens"],
+        created_at=aware(row["created_at"]),  # type: ignore[arg-type]
+        expires_at=aware(row["expires_at"]),  # type: ignore[arg-type]
+        decision=Decision(row["decision"]) if row["decision"] else None,
+        decided_by=row["decided_by"],
+        decided_at=aware(row["decided_at"]),
+        comment=row["comment"],
     )
 
 

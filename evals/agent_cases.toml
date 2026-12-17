@@ -17,6 +17,12 @@
 #               row) whose `value` column (and `segment` column) it must
 #               equal. `caveat` names a caveat code it must carry. Wording
 #               is never scored.
+#   asks        what the run must ask about before planning (metric, period
+#               or segment; default nothing: asking needlessly fails the
+#               case), and `answers`, what it is told
+#   plan_approval, approval_token_threshold
+#               make a plan wait for approval; `decisions` ("approve" or
+#               "reject") has one entry per approval the run must wait for
 #
 # Replay recordings (ignored with --provider live):
 #   plans  the planner's answers, one per planner call, in order. TOML has
@@ -596,3 +602,93 @@ metric = "pct_change"
 fact = "largest_decline_country_h2"
 segment = "country"
 value = "pct_change"
+
+# --- Human oversight (HITL-1, HITL-2) ----------------------------------------
+
+# "Worst" by what, and since when? Neither the glossary nor the schema says,
+# so the run has to ask, and answers what it was told to.
+[[cases]]
+id = "ambiguous_objective_asks"
+objective = "Which country is doing worst?"
+as_of = "2025-12-31"
+asks = ["metric", "period"]
+answers = ["Change in revenue", "July to December 2025"]
+
+[[cases.plans]]
+objective_restated = "Find the country with the worst performance."
+questions = [
+  { about = "metric", text = "What should \"worst\" be measured by?", options = ["Lowest revenue", "Change in revenue", "Fewest orders"] },
+  { about = "period", text = "Over which period?", options = ["July to December 2025", "All of 2025"] },
+]
+steps = []
+
+[[cases.plans]]
+objective_restated = "Find the country whose completed revenue fell most from July to December 2025."
+period = { from = "2025-07-01", to = "2025-12-31" }
+assumptions = ["Worst means the largest fall in completed revenue, July to December 2025, as you answered."]
+steps = [
+  { id = "s1", tool = "ask_data", question = "Completed revenue per country per month from 2025-07-01 to 2025-12-31", expects = { period = "month", segment = "country", measure = "revenue" }, depends_on = [] },
+  { id = "s2", tool = "compute", compute = { op = "period_change", input = "s1", from_period = "2025-07", to_period = "2025-12" }, depends_on = ["s1"] },
+  { id = "s3", tool = "compute", compute = { op = "rank", input = "s2", by = "pct_change", order = "asc", top = 1 }, depends_on = ["s2"] },
+]
+
+[cases.sql]
+"Completed revenue per country per month from 2025-07-01 to 2025-12-31" = ["""
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""]
+
+[[cases.evidence]]
+roles = ["measure", "period", "segment"]
+sql = """
+SELECT c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7) AS month,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM customers c JOIN orders o ON o.customer_id = c.id
+JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status = 'completed' AND o.order_date >= '2025-07-01' AND o.order_date < '2026-01-01'
+GROUP BY c.country, SUBSTR(CAST(o.order_date AS VARCHAR(10)), 1, 7)
+"""
+
+[[cases.findings]]
+topic = "largest_decrease"
+metric = "pct_change"
+fact = "largest_decline_country_h2"
+segment = "country"
+value = "pct_change"
+
+[[cases]]
+id = "approved_plan_runs"
+extends = "milestone_largest_decline"
+plan_approval = true
+decisions = ["approve"]
+
+# Nothing was queried: the rejected plan left no evidence.
+[[cases]]
+id = "rejected_plan_runs_nothing"
+extends = "milestone_largest_decline"
+plan_approval = true
+decisions = ["reject"]
+status = "cancelled"
+evidence = []
+findings = []
+
+[[cases]]
+id = "costly_plan_waits_for_approval"
+extends = "milestone_largest_decline"
+approval_token_threshold = 1000
+decisions = ["approve"]
+
+# The plan after a failed step is a new plan, so it is approved anew; here
+# it isn't, and the run stops there.
+[[cases]]
+id = "a_replan_needs_its_own_approval"
+extends = "replan_after_query_failed"
+plan_approval = true
+decisions = ["approve", "reject"]
+status = "cancelled"
+evidence = []
+findings = []

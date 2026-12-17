@@ -4,7 +4,11 @@ client lifecycle, and the task-level client's structured output.
 """
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx2
+import openai
 import pytest
 from ai_bi_analytics.core.errors import LLMUnavailableError
 from ai_bi_analytics.services import llm_client
@@ -13,6 +17,7 @@ from ai_bi_analytics.services.llm_client import (
     LLMUsage,
     OpenAIProvider,
     build_provider,
+    is_transient,
     register_provider,
     registered_providers,
 )
@@ -23,6 +28,7 @@ from ai_bi_analytics.services.nl_to_sql import (
     parse_sql_response,
 )
 from ai_bi_analytics.services.query_executor import QueryResult
+from pydantic import SecretStr
 
 from tests.fakes import FakeProvider, fake_openai_provider
 
@@ -59,17 +65,141 @@ def test_unknown_provider_names_the_registered_ones(monkeypatch, settings):
 # ---------------------------------------------------------------------------
 
 
-def test_one_sdk_client_with_timeout_and_retries(monkeypatch, settings):
+def test_one_sdk_client_with_a_timeout_and_no_retries_of_its_own(monkeypatch, settings):
     monkeypatch.setattr(settings, "llm_timeout_seconds", 12.5)
-    monkeypatch.setattr(settings, "llm_max_retries", 3)
 
     provider = fake_openai_provider(monkeypatch, settings)
 
     assert provider._client.kwargs == {  # type: ignore[union-attr]
         "api_key": "sk-test",
         "timeout": 12.5,
-        "max_retries": 3,
+        "max_retries": 0,
     }
+
+
+@pytest.fixture()
+def openai_server(monkeypatch, settings):
+    """
+    The real SDK against a local server that answers with ``replies`` in
+    turn (status, headers, body), then with a completion. Returns
+    (provider, replies, requests received, waits between tries).
+    """
+    replies: list[tuple[int, dict, dict]] = []
+    received: list[str] = []
+    waits: list[float] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            received.append(self.path)
+            ok = {
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "hello"},
+                    }
+                ],
+            }
+            status, headers, body = replies.pop(0) if replies else (200, {}, ok)
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            for name, value in {
+                "content-type": "application/json",
+                "content-length": str(len(data)),
+                **headers,
+            }.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(settings, "openai_api_key", SecretStr("sk-test"))
+    monkeypatch.setattr(settings, "llm_max_retries", 2)
+    provider = OpenAIProvider(settings)
+    provider._sleep = waits.append
+    yield provider, replies, received, waits
+    provider.close()
+    server.shutdown()
+    server.server_close()
+
+
+def api_error(code):
+    return {"error": {"message": "acct-123 ...", "type": code, "code": code}}
+
+
+def ask(provider):
+    return provider.complete(system="s", prompt="p", model="m", max_tokens=5)
+
+
+def test_a_used_up_quota_fails_at_once(openai_server, caplog):
+    provider, replies, received, waits = openai_server
+    replies += [(429, {}, api_error("insufficient_quota"))] * 5
+
+    with pytest.raises(LLMUnavailableError) as exc:
+        ask(provider)
+
+    assert (len(received), waits) == (1, [])
+    assert not exc.value.retryable
+    assert "acct-123" not in exc.value.public_message
+    assert "quota is used up (insufficient_quota)" in caplog.text
+
+
+@pytest.mark.parametrize("status", [408, 409, 429, 500, 503])
+def test_what_may_pass_is_tried_again(openai_server, status):
+    provider, replies, received, waits = openai_server
+    replies += [(status, {}, api_error("rate_limit_exceeded"))] * 2
+
+    assert ask(provider).text == "hello"
+    assert len(received) == 3
+    assert 0.25 <= waits[0] <= 0.5 <= waits[1] <= 1
+
+
+def test_retries_end_and_say_that_it_may_pass(openai_server):
+    provider, replies, received, _ = openai_server
+    replies += [(503, {}, {})] * 5
+
+    with pytest.raises(LLMUnavailableError) as exc:
+        ask(provider)
+
+    assert len(received) == 3 and exc.value.retryable
+
+
+def test_a_rejected_request_is_not_tried_again(openai_server):
+    provider, replies, received, _ = openai_server
+    replies += [(401, {}, api_error("invalid_api_key"))]
+
+    with pytest.raises(LLMUnavailableError) as exc:
+        ask(provider)
+
+    assert len(received) == 1 and not exc.value.retryable
+
+
+@pytest.mark.parametrize("asked, waited", [("7", 7.0), ("3600", None), ("soon", None)])
+def test_retry_after_is_respected_within_reason(openai_server, asked, waited):
+    provider, replies, _, waits = openai_server
+    replies += [(429, {"retry-after": asked}, api_error("rate_limit_exceeded"))]
+
+    ask(provider)
+
+    assert waits[0] == waited if waited else waits[0] <= 0.5
+
+
+def test_a_malformed_response_is_not_transient():
+    request = httpx2.Request("POST", "http://test")
+    error = openai.APIError("bad", request, body=None)
+
+    assert not is_transient(error)
 
 
 def test_close_closes_the_sdk_client(monkeypatch, settings):

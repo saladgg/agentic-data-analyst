@@ -16,6 +16,9 @@ export type Plan = Schemas["PlanOut"];
 export type PlanStep = Schemas["PlanStepOut"];
 export type Step = Schemas["StepOut"];
 export type Metric = Schemas["MetricOut"];
+export type Oversight = Schemas["OversightResponse"];
+export type Clarification = Schemas["ClarificationOut"];
+export type Approval = Schemas["ApprovalOut"];
 export type Evidence = Schemas["EvidenceDetail"];
 export type Report = Schemas["Report"];
 export type Profile = Schemas["Profile"];
@@ -103,10 +106,10 @@ export const api = {
     (await read(client.GET("/api/v1/runs", { params: { query: { limit: RUNS } } })))
       .runs,
   /** The key makes a repeated submission return the first one's run. */
-  startRun: (objective: string, as_of: string, key: string) =>
+  startRun: (objective: string, as_of: string, plan_approval: boolean, key: string) =>
     read(
       client.POST("/api/v1/runs", {
-        body: { objective, as_of },
+        body: { objective, as_of, plan_approval },
         params: { header: { "Idempotency-Key": key } },
       }),
     ),
@@ -122,6 +125,22 @@ export const api = {
       }),
     ),
   cancel: (id: string) => read(client.POST("/api/v1/runs/{run_id}/cancel", run(id))),
+  oversight: (id: string) =>
+    read(client.GET("/api/v1/runs/{run_id}/oversight", run(id))),
+  answer: (id: string, answers: string[]) =>
+    read(client.POST("/api/v1/runs/{run_id}/input", { ...run(id), body: { answers } })),
+  decide: (
+    id: string,
+    approval_id: string,
+    decision: "approve" | "reject",
+    comment: string | null,
+  ) =>
+    read(
+      client.POST("/api/v1/runs/{run_id}/approvals/{approval_id}", {
+        params: { path: { run_id: id, approval_id } },
+        body: { decision, comment },
+      }),
+    ),
   metrics: async (id: string) =>
     (await read(client.GET("/api/v1/runs/{run_id}/metrics", run(id)))).metrics,
   evidence: (id: string, evidence_id: string) =>

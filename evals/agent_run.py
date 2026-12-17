@@ -13,7 +13,9 @@ result has, and its rows against a reference query), whether it reported a
 limitation, and its findings: the headline metric's identity (topic,
 metric, segment) and value against a known answer, never any wording.
 Every completed run must also have a report whose prose has no number that
-isn't a metric's. With recorded answers, a case can say what the narrator's
+isn't a metric's. A run that waits for a person gets the case's ``answers``
+or its next ``decision``; a case also fails if its run asks, or wants an
+approval, where it shouldn't. With recorded answers, a case can say what the narrator's
 checks must make of its ``narratives``, and name a golden Markdown report.
 
 - ``replay`` (CI): the planner's answers come from the case's ``plans``
@@ -37,14 +39,22 @@ import time
 import tomllib
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
 import redis
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import Evidence, Finding, Metric, Run, RunStatus
+from ai_bi_analytics.agent.models import (
+    WAITING,
+    Clarification,
+    Evidence,
+    Finding,
+    Metric,
+    Run,
+    RunStatus,
+)
 from ai_bi_analytics.agent.report.checks import Vocabulary, coverage
 from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.agent.report.render import render_markdown
@@ -72,13 +82,24 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from evals import dataset
 from evals.facts import load_facts
-from evals.run import CONTEXT, DEFAULT_SCHEMA, CountingProvider, eval_settings
+from evals.regression import Thresholds, compare, percentile, regressions, share
+from evals.run import (
+    CONTEXT,
+    DEFAULT_SCHEMA,
+    REPLAY,
+    CountingProvider,
+    eval_settings,
+    load_cases,
+)
 from evals.scoring import normalise, rows_match
 
 HERE = Path(__file__).resolve().parent
 AGENT_CASES = HERE / "agent_cases.toml"
 FACTS = HERE / "facts.toml"
 GOLDEN_REPORTS = HERE / "golden_reports"
+# The shop's orders end here; none of the golden questions is relative to it.
+GOLDEN_AS_OF = date(2025, 12, 31)
+REPORT_VERSION = 1
 EVAL_CLIENT = "eval"
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
@@ -131,6 +152,20 @@ class AgentCase:
     limitation: bool = False
     evidence: tuple[ExpectedEvidence, ...] = ()
     findings: tuple[ExpectedFinding, ...] = ()
+    # What the run must ask about (metric, period, segment), and the answers
+    # it gets. A live model may word or split its questions differently: it
+    # gets the first answer to each question past the last one.
+    asks: tuple[str, ...] = ()
+    answers: tuple[str, ...] = ()
+    # Whether the request asks to approve plans, the server's token
+    # threshold, and the decision each approval gets, in order.
+    plan_approval: bool = False
+    approval_token_threshold: int = 0
+    decisions: tuple[str, ...] = ()
+    # A golden question asked as an objective: some evidence must have this
+    # query's rows, however the run got there. The other expectations, but
+    # the status, don't apply.
+    answer: ExpectedEvidence | None = None
     # Replay only.
     report: ExpectedReport | None = None
     plans: tuple[str, ...] = ()
@@ -213,6 +248,11 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
             findings=tuple(
                 _expected_finding(f, fact_sql) for f in item.get("findings", ())
             ),
+            asks=tuple(item.get("asks", ())),
+            answers=tuple(item.get("answers", ())),
+            plan_approval=item.get("plan_approval", False),
+            approval_token_threshold=item.get("approval_token_threshold", 0),
+            decisions=tuple(item.get("decisions", ())),
             report=_expected_report(item.get("report")),
             plans=_recorded(item.get("plans", ())),
             narratives=_recorded(item.get("narratives", ())),
@@ -227,6 +267,28 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
     if len(ids) != len(set(ids)):
         raise ValueError(f"Duplicate case ids in {path}")
     return cases
+
+
+def golden_cases() -> list[AgentCase]:
+    """evals/golden.toml's questions as objectives, with its recorded SQL."""
+    recorded = tomllib.loads(REPLAY.read_text())["answers"]
+    return [
+        AgentCase(
+            id=case.id,
+            objective=case.question,
+            as_of=GOLDEN_AS_OF,
+            answer=ExpectedEvidence((), case.sql, case.ordered),
+            plans=(_single_question(case.question),),
+            sql={normalise_question(case.question): tuple(recorded.get(case.id, ()))},
+        )
+        for case in load_cases()
+    ]
+
+
+def _single_question(question: str) -> str:
+    expects = {"period": None, "segment": None, "measure": None}
+    step = {"id": "s1", "tool": "ask_data", "question": question, "depends_on": []}
+    return json.dumps({"steps": [{**step, "expects": expects}]})
 
 
 class AgentReplayProvider:
@@ -289,6 +351,14 @@ class AgentCaseResult:
     report_coverage: float | None
     report_warnings: int
     report_tokens: int
+    # What the run asked about, and how many approvals it waited for.
+    asked: list[str]
+    approvals: int
+    # How much of what the case expects was there, whatever failed first.
+    evidence_expected: int
+    evidence_matched: int
+    findings_expected: int
+    findings_matched: int
 
 
 def agent_settings(cfg: Settings, store_url: str) -> Settings:
@@ -311,6 +381,25 @@ def _typed_rows(evidence: Evidence) -> list[tuple[Any, ...]]:
         )
         for row in evidence.rows
     ]
+
+
+def _has_rows(want: ExpectedEvidence, got: Evidence, session: Session) -> bool:
+    expected = [tuple(row) for row in session.execute(text(want.sql))]
+    session.rollback()
+    return rows_match(expected, _typed_rows(got), ordered=want.ordered)
+
+
+def _evidence_matched(
+    case: AgentCase, evidence: list[Evidence], session: Session
+) -> int:
+    """How many of the expected query results the run has, in any order."""
+    return sum(
+        any(
+            tuple(sorted(got.roles)) == want.roles and _has_rows(want, got, session)
+            for got in evidence
+        )
+        for want in case.evidence
+    )
 
 
 def _finding_problem(
@@ -352,6 +441,9 @@ def score(
     if run.status.value != case.status:
         detail = f" ({run.error_code}: {run.error_message})" if run.error_code else ""
         return f"status {run.status.value}{detail}, expected {case.status}"
+    if case.answer is not None:
+        answered = any(_has_rows(case.answer, got, session) for got in evidence)
+        return None if answered else "no evidence has the expected rows"
     if run.replans != case.replans:
         return f"{run.replans} re-plans, expected {case.replans}"
     limitation = bool(run.plan and run.plan.limitation)
@@ -363,9 +455,7 @@ def score(
         if tuple(sorted(got.roles)) != want.roles:
             got_roles, want_roles = sorted(got.roles), list(want.roles)
             return f"evidence {i} has roles {got_roles}, expected {want_roles}"
-        expected = [tuple(row) for row in session.execute(text(want.sql))]
-        session.rollback()
-        if not rows_match(expected, _typed_rows(got), ordered=want.ordered):
+        if not _has_rows(want, got, session):
             return f"evidence {i} rows differ: {list(got.rows)[:3]!r}"
     for expected_finding in case.findings:
         problem = _finding_problem(expected_finding, findings, metrics, session)
@@ -436,6 +526,37 @@ def _pipeline_builder(cfg: Settings, context: SemanticContext | None):
     return build
 
 
+def _oversight_problem(case: AgentCase, asked: list[str], approvals: int) -> str | None:
+    """Asked or waited where it shouldn't have, or didn't where it should."""
+    if sorted(asked) != sorted(case.asks):
+        return f"asked about {asked}, expected {list(case.asks)}"
+    if approvals != len(case.decisions):
+        return f"{approvals} approvals, expected {len(case.decisions)}"
+    return None
+
+
+def _reply(case: AgentCase, store: RunStore, run: Run) -> Run:
+    """Does what the person would; returns the run in its next state."""
+    if run.status is RunStatus.NEEDS_INPUT:
+        asked = cast(Clarification, store.get_clarification(EVAL_CLIENT, run.id))
+        count = len(asked.questions)
+        answers = [*case.answers, *case.answers[:1] * count][:count]
+        if not answers:
+            return store.request_cancel(EVAL_CLIENT, run.id)
+        return store.answer(EVAL_CLIENT, run.id, answers, by="eval")
+    approvals = store.list_approvals(EVAL_CLIENT, run.id)
+    if len(approvals) > len(case.decisions):
+        return store.request_cancel(EVAL_CLIENT, run.id)
+    decided, _ = store.decide(
+        EVAL_CLIENT,
+        run.id,
+        approvals[-1].id,
+        approve=case.decisions[len(approvals) - 1] == "approve",
+        by="eval",
+    )
+    return decided
+
+
 def run_case(
     case: AgentCase,
     *,
@@ -447,6 +568,9 @@ def run_case(
     replay: bool = True,
     update_golden: bool = False,
 ) -> AgentCaseResult:
+    cfg = cfg.model_copy(
+        update={"agent_approval_token_threshold": case.approval_token_threshold}
+    )
     counter = CountingProvider(provider)
     deps = RunnerDeps(
         cfg=cfg,
@@ -457,10 +581,25 @@ def run_case(
     )
     runner = RunRunner(deps, owner="eval")
     created, _ = store.create_run(
-        NewRun(EVAL_CLIENT, case.objective, case.as_of), max_active=1000
+        NewRun(
+            EVAL_CLIENT,
+            case.objective,
+            case.as_of,
+            plan_approval=case.plan_approval,
+        ),
+        max_active=1000,
     )
     started = time.perf_counter()
     run = runner.execute(cast(Run, store.claim(runner.owner, run_id=created.id)))
+    while run.status in WAITING:
+        run = _reply(case, store, run)
+        if not run.is_terminal:
+            claimed = cast(Run, store.claim(runner.owner, run_id=run.id))
+            run = runner.execute(claimed)
+    seconds = time.perf_counter() - started
+    clarification = store.get_clarification(EVAL_CLIENT, run.id)
+    asked = [q.about.value for q in clarification.questions] if clarification else []
+    approvals = len(store.list_approvals(EVAL_CLIENT, run.id))
     evidence = [
         store.get_evidence(EVAL_CLIENT, run.id, e.id)
         for e in store.list_evidence(EVAL_CLIENT, run.id)
@@ -468,8 +607,14 @@ def run_case(
     findings = store.list_findings(EVAL_CLIENT, run.id)
     metrics = {m.id: m for m in store.list_metrics(EVAL_CLIENT, run.id)}
     with sessions() as session:
-        reason = score(case, run, evidence, findings, metrics, session)
-    seconds = time.perf_counter() - started
+        reason = _oversight_problem(case, asked, approvals) or score(
+            case, run, evidence, findings, metrics, session
+        )
+        evidence_matched = _evidence_matched(case, evidence, session)
+        findings_matched = sum(
+            _finding_problem(want, findings, metrics, session) is None
+            for want in case.findings
+        )
     report = None
     if run.status is RunStatus.COMPLETED:
         report = store.get_report(EVAL_CLIENT, run.id, Profile.ANALYST)
@@ -492,6 +637,12 @@ def run_case(
         report_coverage=_coverage(report) if report else None,
         report_warnings=len(info.warnings) if info else 0,
         report_tokens=info.input_tokens + info.output_tokens if info else 0,
+        asked=asked,
+        approvals=approvals,
+        evidence_expected=len(case.evidence),
+        evidence_matched=evidence_matched,
+        findings_expected=len(case.findings),
+        findings_matched=findings_matched,
     )
 
 
@@ -503,8 +654,9 @@ def run(
     case_ids: list[str] | None = None,
     cases_path: Path = AGENT_CASES,
     update_golden: bool = False,
+    golden_questions: bool = False,
 ) -> list[AgentCaseResult]:
-    cases = load_agent_cases(cases_path)
+    cases = golden_cases() if golden_questions else load_agent_cases(cases_path)
     if case_ids:
         cases = [c for c in cases if c.id in case_ids]
     is_postgres = make_url(database_url).get_backend_name() == "postgresql"
@@ -550,6 +702,8 @@ def run(
 
 def summarise(results: list[AgentCaseResult]) -> dict[str, object]:
     passed = sum(r.passed for r in results)
+    seconds = [r.seconds for r in results]
+    tokens = sum(r.input_tokens + r.output_tokens for r in results)
     return {
         "cases": len(results),
         "passed": passed,
@@ -564,6 +718,50 @@ def summarise(results: list[AgentCaseResult]) -> dict[str, object]:
         "report_warnings": sum(r.report_warnings for r in results),
         "report_tokens": sum(r.report_tokens for r in results),
         "model_narratives": sum(r.narrative == "model" for r in results),
+        # What evals/thresholds.toml puts limits on.
+        "task_success": share(passed, len(results)),
+        "finding_correctness": share(
+            sum(r.findings_matched for r in results),
+            sum(r.findings_expected for r in results),
+        ),
+        "evidence_coverage": share(
+            sum(r.evidence_matched for r in results),
+            sum(r.evidence_expected for r in results),
+        ),
+        "replan_rate": share(sum(r.replans for r in results), len(results)),
+        "tokens_per_run": share(tokens, len(results)),
+        "p50_seconds": percentile(seconds, 0.5),
+        "p95_seconds": percentile(seconds, 0.95),
+    }
+
+
+def build_report(
+    results: list[AgentCaseResult],
+    summary: dict[str, object],
+    *,
+    provider: str,
+    comparison: dict[str, Any] | None,
+    missed: list[str],
+) -> dict[str, object]:
+    """
+    The JSON report. ``version`` goes up when a field changes its meaning or
+    goes away, so reports of different nights can be compared.
+    """
+    models = {
+        name: Settings.model_fields[f"llm_{name}_model"].get_default()
+        for name in ("plan", "sql", "narrate")
+    }
+    configured = {name: os.environ.get(f"LLM_{name.upper()}_MODEL") for name in models}
+    return {
+        "version": REPORT_VERSION,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "commit": os.environ.get("GITHUB_SHA"),
+        "provider": provider,
+        "models": {name: configured[name] or models[name] for name in models},
+        "summary": summary,
+        "baseline": comparison,
+        "regressions": missed,
+        "results": [asdict(r) for r in results],
     }
 
 
@@ -580,6 +778,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--case", action="append", dest="cases", help="Run one case.")
     parser.add_argument("--cases-file", type=Path, default=AGENT_CASES)
     parser.add_argument("--report", type=Path, help="Write a JSON report here.")
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        help="evals.run's report: also ask its golden questions as analysis runs, "
+        "and compare.",
+    )
+    parser.add_argument(
+        "--thresholds",
+        type=Path,
+        help="Fail on these limits (evals/thresholds.toml) instead of --min-accuracy.",
+    )
     parser.add_argument(
         "--update-golden",
         action="store_true",
@@ -611,13 +820,37 @@ def main(argv: list[str] | None = None) -> int:
         f"{summary['model_narratives']} reports written by the model, "
         f"{summary['report_warnings']} warnings"
     )
-    if args.report:
-        args.report.write_text(
-            json.dumps(
-                {"summary": summary, "results": [asdict(r) for r in results]},
-                indent=2,
-            )
+    comparison = None
+    if args.baseline:
+        golden = run(
+            args.database_url,
+            provider=args.provider,
+            schema=args.schema,
+            golden_questions=True,
         )
+        comparison = compare(
+            json.loads(args.baseline.read_text())["results"],
+            [asdict(r) for r in golden],
+        )
+        for r in golden:
+            if not r.passed:
+                print(f"FAIL  golden {r.id:<25} {r.reason}")  # noqa: T201
+        print(f"golden questions: {json.dumps(comparison)}")  # noqa: T201
+    limits = Thresholds.load(args.thresholds) if args.thresholds else None
+    missed = regressions(limits, summary, comparison) if limits else []
+    if args.report:
+        report = build_report(
+            results,
+            summary,
+            provider=args.provider,
+            comparison=comparison,
+            missed=missed,
+        )
+        args.report.write_text(json.dumps(report, indent=2))
+    if limits:
+        for problem in missed:
+            print(f"REGRESSION  {problem}")  # noqa: T201
+        return 1 if missed else 0
     if summary["accuracy"] < args.min_accuracy:  # type: ignore[operator]
         print(f"below --min-accuracy {args.min_accuracy}")  # noqa: T201
         return 1

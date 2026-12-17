@@ -1,6 +1,7 @@
 import {
   api,
   type Metric,
+  type Oversight,
   type Plan,
   type PlanStep,
   type Run,
@@ -11,6 +12,8 @@ import {
 export const STATUS: Record<RunStatus, string> = {
   queued: "Waiting to start",
   planning: "Planning the analysis",
+  needs_input: "Waiting for your answer",
+  awaiting_approval: "Waiting for your approval",
   executing: "Running the steps",
   replanning: "A step failed; planning another way",
   analysing: "Checking the numbers",
@@ -116,6 +119,7 @@ export interface LiveRun {
   plan: Plan | null;
   steps: Step[];
   metrics: Metric[];
+  oversight: Oversight;
 }
 
 /**
@@ -125,11 +129,12 @@ export interface LiveRun {
 export async function follow(id: string, seen?: LiveRun): Promise<LiveRun> {
   const { events, next_after } = await api.events(id, seen?.after ?? 0);
   if (seen && events.length === 0) return seen;
-  const [run, plan, steps, metrics] = await Promise.all([
+  const [run, plan, steps, metrics, oversight] = await Promise.all([
     api.run(id),
     api.plan(id),
     api.steps(id),
     api.metrics(id),
+    api.oversight(id),
   ]);
-  return { after: next_after, run, plan, steps, metrics };
+  return { after: next_after, run, plan, steps, metrics, oversight };
 }

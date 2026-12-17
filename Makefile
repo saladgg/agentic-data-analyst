@@ -111,6 +111,12 @@ check: format-check lint audit test
 test-postgres:
 	scripts/ci-postgres.sh
 
+# 20 analysis runs from 4 clients against the API and a worker, with a stub
+# model (needs Docker). Not in CI: its numbers depend on the machine.
+.PHONY: load-test
+load-test:
+	scripts/load-test.sh
+
 # Build the wheel and import the app from a clean venv.
 wheel-smoke:
 	scripts/wheel-smoke.sh
@@ -118,8 +124,6 @@ wheel-smoke:
 # Evaluation harness (evals/README.md). EVAL_DATABASE_URL must be a
 # writable database; the shop data is seeded into schema aibi_eval.
 EVAL_MIN_ACCURACY ?= 0.8
-
-EVAL_AGENT_MIN_ACCURACY ?= 0.6
 
 .PHONY: eval-replay eval eval-agent-replay eval-agent
 eval-replay:
@@ -133,9 +137,12 @@ eval:
 eval-agent-replay:
 	uv run python -m evals.agent_run --provider replay --min-accuracy 1.0
 
+# After `make eval`, also compares the two on the golden questions. Fails on
+# the limits in evals/thresholds.toml.
 eval-agent:
 	uv run python -m evals.agent_run --provider live \
-		--min-accuracy $(EVAL_AGENT_MIN_ACCURACY) --report eval-agent-report.json
+		--thresholds evals/thresholds.toml --report eval-agent-report.json \
+		$(if $(wildcard eval-report.json),--baseline eval-report.json)
 
 .PHONY: hooks-install hooks-run
 hooks-install:

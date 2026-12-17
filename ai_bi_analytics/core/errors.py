@@ -65,6 +65,11 @@ class LLMUnavailableError(AppError):
     code = "llm_unavailable"
     default_message = "The language model is unavailable. Try again shortly."
 
+    def __init__(self, message: str | None = None, *, retryable: bool = False) -> None:
+        """``retryable``: the cause may pass by itself (an outage, a rate limit)."""
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class DependencyUnavailableError(AppError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -121,11 +126,45 @@ class RunNotCancellableError(AppError):
     default_message = "The run has already finished."
 
 
+class RunNotFinishedError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "run_not_finished"
+    default_message = "The run hasn't finished. Cancel it first."
+
+
+class RunNotWaitingError(AppError):
+    """An answer or a decision that the run isn't, or is no longer, waiting for."""
+
+    status_code = status.HTTP_409_CONFLICT
+    code = "run_not_waiting"
+    default_message = (
+        "The run isn't waiting for this. It may have been answered already, "
+        "cancelled, or left waiting too long."
+    )
+
+
+class ApprovalNotFoundError(AppError):
+    """No such approval in this run."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "approval_not_found"
+    default_message = "No such approval in this run."
+
+
+class InvalidAnswersError(AppError):
+    """The answers don't match the questions the run asked."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "invalid_answers"
+    default_message = "Answer each question once, in the order asked."
+
+
 class TooManyActiveRunsError(AppError):
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
     code = "too_many_active_runs"
     default_message = (
-        "Too many analyses are running for this client. Wait for one to finish."
+        "Too many analyses are unfinished for this client. Wait for one to "
+        "finish, or answer or cancel one that is waiting."
     )
 
 

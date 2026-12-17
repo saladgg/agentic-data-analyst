@@ -50,6 +50,11 @@ def test_submit_runs_inline_and_completes(agent_client, fake_llm):
         "output_tokens": 10,
         "ask_data_calls": 1,
         "steps_completed": 1,
+        "by_task": {
+            task: {"input_tokens": 10, "output_tokens": 5, "estimated_cost_usd": None}
+            for task in ("plan", "sql")
+        },
+        "estimated_cost_usd": None,  # no prices configured
     }
     assert run["plan"] == [
         {
@@ -329,6 +334,7 @@ def test_the_list_says_what_each_run_found(agent_client, fake_llm):
         ("get", "/evidence"),
         ("get", "/metrics"),
         ("get", "/findings"),
+        ("get", "/oversight"),
         ("post", "/cancel"),
     ],
 )
@@ -364,6 +370,125 @@ def test_runs_need_an_api_key(agent_app, agent_client):
 
     assert agent_client.post(RUNS, json=OBJECTIVE).status_code == 401
     assert agent_client.get(RUNS).status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Questions and approvals (HITL-1, HITL-2)
+# ---------------------------------------------------------------------------
+
+
+def test_answering_a_run_that_asks(agent_client, fake_llm):
+    fake_llm.sql = "SELECT name FROM products"
+    question = {"about": "metric", "text": "By what?", "options": ["Sales", "Orders"]}
+    fake_llm.plans = [plan_json(questions=[question])]
+    run_id = agent_client.post(RUNS, json=OBJECTIVE).json()["id"]
+    url = f"{RUNS}/{run_id}"
+
+    run = agent_client.get(url).json()
+    assert run["status"] == "needs_input" and run["wait_expires_at"]
+    asked = agent_client.get(f"{url}/oversight").json()
+    assert asked["clarification"]["questions"] == [question]
+    assert asked["clarification"]["answers"] is None and asked["approvals"] == []
+    wrong = agent_client.post(f"{url}/input", json={"answers": ["Sales", "Orders"]})
+    assert (wrong.status_code, wrong.json()["code"]) == (422, "invalid_answers")
+    for bad in ([], [" \u0000 "], ["x" * 501]):
+        response = agent_client.post(f"{url}/input", json={"answers": bad})
+        assert response.json()["code"] == "invalid_request"
+
+    answered = agent_client.post(f"{url}/input", json={"answers": ["Orders"]})
+
+    assert answered.status_code == 202
+    assert answered.json()["status"] == "planning"
+    assert agent_client.get(url).json()["status"] == "completed"
+    clarification = agent_client.get(f"{url}/oversight").json()["clarification"]
+    assert clarification["answers"] == ["Orders"]
+    assert clarification["answered_by"] == "test-client"
+    again = agent_client.post(f"{url}/input", json={"answers": ["Orders"]})
+    assert (again.status_code, again.json()["code"]) == (409, "run_not_waiting")
+
+
+def plan_to_approve(agent_client, fake_llm):
+    fake_llm.sql = "SELECT name FROM products"
+    body = {**OBJECTIVE, "plan_approval": True}
+    run_id = agent_client.post(RUNS, json=body).json()["id"]
+    url = f"{RUNS}/{run_id}"
+    (approval,) = agent_client.get(f"{url}/oversight").json()["approvals"]
+    return url, approval
+
+
+def test_approving_a_plan_runs_it(agent_client, fake_llm):
+    url, approval = plan_to_approve(agent_client, fake_llm)
+    run = agent_client.get(url).json()
+    assert run["status"] == "awaiting_approval" and run["plan_approval"] is True
+    assert approval["kind"] == "plan" and approval["decision"] is None
+    assert approval["steps"] == run["plan"]
+    assert approval["estimated_tokens"] == 3015
+
+    response = agent_client.post(
+        f"{url}/approvals/{approval['id']}",
+        json={"decision": "approve", "comment": " Fine\u0000. "},
+    )
+
+    assert response.status_code == 202 and response.json()["status"] == "executing"
+    assert agent_client.get(url).json()["status"] == "completed"
+    (approval,) = agent_client.get(f"{url}/oversight").json()["approvals"]
+    assert (approval["decision"], approval["decided_by"], approval["comment"]) == (
+        "approved",
+        "test-client",
+        "Fine.",
+    )
+
+
+def test_rejecting_a_plan_cancels_the_run(agent_client, fake_llm):
+    url, approval = plan_to_approve(agent_client, fake_llm)
+    decision = f"{url}/approvals/{approval['id']}"
+
+    rejected = agent_client.post(decision, json={"decision": "reject", "comment": None})
+    after = agent_client.post(decision, json={"decision": "approve"})
+
+    assert rejected.status_code == 202
+    assert rejected.json()["status"] == "cancelled"
+    assert rejected.json()["error"]["code"] == "approval_rejected"
+    assert rejected.json()["cancel_requested"] is False
+    assert (after.status_code, after.json()["code"]) == (409, "run_not_waiting")
+    assert fake_llm.sql_calls == []
+
+
+def test_only_the_runs_client_can_reply(agent_app, agent_client, fake_llm):
+    url, approval = plan_to_approve(agent_client, fake_llm)
+    unknown = agent_client.post(
+        f"{url}/approvals/{uuid.uuid4()}", json={"decision": "approve"}
+    )
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "approval_not_found")
+    as_client(agent_app, "intruder")
+
+    for path, body in (
+        (f"approvals/{approval['id']}", {"decision": "approve"}),
+        ("input", {"answers": ["Anything"]}),
+    ):
+        response = agent_client.post(f"{url}/{path}", json=body)
+        assert response.status_code == 404
+        assert response.json()["code"] == "run_not_found"
+
+    as_client(agent_app, "test-client")
+    assert agent_client.get(url).json()["status"] == "awaiting_approval"
+
+
+def test_replies_are_left_to_the_worker_outside_inline_mode(
+    agent_client, agent_settings, fake_llm
+):
+    url, approval = plan_to_approve(agent_client, fake_llm)
+    question = {"about": "metric", "text": "By what?", "options": ["Sales", "Orders"]}
+    fake_llm.plans = [plan_json(questions=[question])]
+    asking = f"{RUNS}/{agent_client.post(RUNS, json=OBJECTIVE).json()['id']}"
+    worker_mode(agent_settings)
+
+    decision = {"decision": "approve"}
+    agent_client.post(f"{url}/approvals/{approval['id']}", json=decision)
+    agent_client.post(f"{asking}/input", json={"answers": ["Sales"]})
+
+    assert agent_client.get(url).json()["status"] == "executing"
+    assert agent_client.get(asking).json()["status"] == "planning"
 
 
 # ---------------------------------------------------------------------------

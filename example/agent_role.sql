@@ -22,7 +22,8 @@
 -- What each role can do:
 --   :agent_user  read and write rows in :agent_schema (runs, steps,
 --                events), nothing else: no DDL, no business tables, no
---                audit log. The startup check refuses to boot otherwise.
+--                audit log. It may delete finished runs, whole, and no
+--                other row. The startup check refuses to boot otherwise.
 --   :ro_user     (the query role) no access to :agent_schema.
 --   owner_role   owns the tables (creates them through the migrations).
 
@@ -50,8 +51,9 @@ ALTER ROLE :"agent_user" SET search_path = :"agent_schema";
 GRANT CONNECT ON DATABASE :"db_name" TO :"agent_user";
 GRANT USAGE ON SCHEMA :"agent_schema" TO :"agent_user";
 
--- Row access to the tables the migrations create, now and later. No
--- DELETE: retention (RELY-4) runs as the owner. TRUNCATE, REFERENCES and
+-- Row access to the tables the migrations create, now and later. DELETE
+-- only on runs (below): a finished run can be deleted whole (RELY-4), and
+-- its rows elsewhere go with it, as the owner. TRUNCATE, REFERENCES and
 -- TRIGGER are never granted.
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA :"agent_schema" TO :"agent_user";
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA :"agent_schema" TO :"agent_user";
@@ -59,6 +61,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role" IN SCHEMA :"agent_schema"
     GRANT SELECT, INSERT, UPDATE ON TABLES TO :"agent_user";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role" IN SCHEMA :"agent_schema"
     GRANT USAGE, SELECT ON SEQUENCES TO :"agent_user";
+
+-- Migration 0006 grants this too, to the roles that exist by then.
+SELECT format('GRANT DELETE ON %I.runs TO %I', :'agent_schema', :'agent_user')
+WHERE to_regclass(format('%I.runs', :'agent_schema')) IS NOT NULL
+\gexec
 
 -- The agent role must not reach business data or the audit log, even if a
 -- broad grant was made to PUBLIC or to it earlier.

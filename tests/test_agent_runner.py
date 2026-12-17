@@ -246,7 +246,7 @@ def test_an_unavailable_planner_fails_the_run(agent):
 
     run = agent.runner.execute(claimed(agent))
 
-    assert (run.status, run.error_code) == (RunStatus.FAILED, "plan_invalid")
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "llm_unavailable")
     assert run.error_message.startswith("The planner couldn't produce a plan: ")
     assert run.usage.tokens == 0
 
@@ -352,7 +352,7 @@ def test_a_tool_error_replanning_cannot_fix_fails_the_run(agent, monkeypatch):
 
     run = agent.runner.execute(claimed(agent))
 
-    assert (run.status, run.error_code) == (RunStatus.FAILED, "tool_failed")
+    assert (run.status, run.error_code) == (RunStatus.FAILED, "llm_unavailable")
     assert run.error_message == "Step s1 failed: The model is unavailable."
     assert run.replans == 0
 

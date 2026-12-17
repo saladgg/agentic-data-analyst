@@ -1,11 +1,13 @@
 """
 Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4,
-VAL-2, RPT-3, RPT-4).
+VAL-2, RPT-3, RPT-4, HITL-1, HITL-2).
 
     queued ─► planning ─► executing ─► analysing ─► reporting ─► completed
                              │  ▲
                              ▼  │
                          replanning        (at most AGENT_MAX_REPLANS)
+    planning ─► needs_input                (then back to planning)
+    planning | replanning ─► awaiting_approval      (then executing)
     any non-terminal ─► failed | cancelled
 
 The planner turns the objective into a validated plan (agent/planner.py).
@@ -16,6 +18,22 @@ an answer without the expected shape or without a period a computation
 needs), the run goes back to the planner
 with what it has learned so far: summaries of the evidence gathered and
 the failure. Other failures fail the run.
+
+An outage is neither: when the model, the database or Redis is
+unavailable, the call is tried again, up to ``AGENT_MAX_RETRIES`` times with
+backoff, within the run's deadline (RELY-1). Nothing else is: a rejected
+query or plan, or a used-up budget or quota, would only fail again.
+
+A run stops to wait for a person in two places. The planner may ask about
+an ambiguous objective, once. And a plan goes to the client for approval
+before any of its steps run if the request said so, if its estimated
+tokens are over ``AGENT_APPROVAL_TOKEN_THRESHOLD``, or if it replaces a
+plan that was approved. Waiting ends this runner's part: it gives the
+lease up, and nothing here moves a waiting run on. The answer or the
+decision does (``RunStore.answer``, ``decide``), and a worker then claims
+the run in the state that left it in. A rejected run is ``cancelled``,
+which is terminal. Before executing, the runner checks once more that the
+plan is the one approved, word for word.
 
 When the steps are done, code assembles findings from the computed metrics
 (agent/findings.py) and checks them against the evidence
@@ -52,6 +70,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import cast
 
 import redis
@@ -64,6 +83,9 @@ from ai_bi_analytics.agent.findings import assemble
 from ai_bi_analytics.agent.models import (
     CANCELLED_CODE,
     COMPUTE,
+    WAITING,
+    ApprovalKind,
+    Decision,
     Evidence,
     Metric,
     Plan,
@@ -74,6 +96,7 @@ from ai_bi_analytics.agent.models import (
     Step,
     StepStatus,
 )
+from ai_bi_analytics.agent.outcome import record_end
 from ai_bi_analytics.agent.planner import (
     Planner,
     PlanningFailedError,
@@ -89,6 +112,7 @@ from ai_bi_analytics.agent.report.narrator import (
     NarrationRequest,
     narrate,
 )
+from ai_bi_analytics.agent.spend import Task, cost_usd
 from ai_bi_analytics.agent.store import Analysis, RunStore, StaleRunError
 from ai_bi_analytics.agent.summary import (
     summarise,
@@ -109,6 +133,7 @@ from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import AppError, RunStoppedError
 from ai_bi_analytics.core.request_context import bind_run
+from ai_bi_analytics.core.retry import backoff_seconds
 from ai_bi_analytics.services.access_policy import AccessPolicy
 from ai_bi_analytics.services.audit import AuditLog
 from ai_bi_analytics.services.budget import SpendBudget
@@ -116,7 +141,7 @@ from ai_bi_analytics.services.cache import ResultCache
 from ai_bi_analytics.services.llm_client import LLMClient, LLMUsage
 from ai_bi_analytics.services.pipeline import QueryPipeline
 from ai_bi_analytics.services.query_executor import CostLimits, QueryExecutor
-from ai_bi_analytics.services.schema_loader import SchemaProvider
+from ai_bi_analytics.services.schema_loader import QueryScope, SchemaProvider
 from ai_bi_analytics.services.semantic_context import SemanticContext
 from ai_bi_analytics.services.sql_validator import SQLGuard
 
@@ -124,6 +149,13 @@ logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
 PipelineBuilder = Callable[[LLMClient], QueryPipeline]
+RETRY_BASE_SECONDS = 1.0
+
+
+def run_code(code: str, otherwise: RunErrorCode) -> RunErrorCode:
+    """An outage ends a run under its own name, wherever in the run it was."""
+    outages = (RunErrorCode.LLM_UNAVAILABLE, RunErrorCode.DEPENDENCY_UNAVAILABLE)
+    return RunErrorCode(code) if code in outages else otherwise
 
 
 def pipeline_builder(
@@ -170,6 +202,7 @@ class RunnerDeps:
     registry: ToolRegistry = field(default_factory=default_registry)
     budget: RunBudget = field(init=False)
     planner: Planner = field(init=False)
+    sleep: Callable[[float], None] = time.sleep
 
     def __post_init__(self) -> None:
         self.budget = RunBudget.from_settings(self.cfg)
@@ -205,8 +238,9 @@ class RunRunner:
 
     def execute(self, run: Run, stop: threading.Event | None = None) -> Run:
         """
-        Advances a claimed run until it finishes, or until ``stop`` is set
-        (between steps; the caller then releases the lease).
+        Advances a claimed run until it finishes or waits for a person, or
+        until ``stop`` is set (between steps; the caller then releases the
+        lease).
         """
         with (
             bind_run(run.id),
@@ -233,13 +267,7 @@ class RunRunner:
                 )
             span.set_attribute("aibi.run.status", run.status.value)
         if run.is_terminal:
-            started = cast(datetime, run.started_at)
-            finished = cast(datetime, run.finished_at)
-            attrs = {"status": run.status.value}
-            metrics.agent_runs.add(1, attrs)
-            metrics.agent_run_duration.record(
-                (finished - started).total_seconds(), attrs
-            )
+            record_end(run)
         return run
 
     def _advance(self, run: Run, stop: threading.Event | None) -> Run:
@@ -254,13 +282,16 @@ class RunRunner:
             if run.status is RunStatus.PLANNING:
                 if run.plan is None:
                     run = self._plan(run)
-                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+                if run.status is RunStatus.PLANNING:  # it has a plan
+                    run = self._start_plan(run)
             if run.status is RunStatus.REPLANNING:
                 # Already re-planned if the current plan has no failed step
                 # (a worker stopped between saving the plan and moving on).
                 if self._unresolved_failures(run):
                     run = self._plan(run)
-                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+                run = self._start_plan(run)
+            if run.status in WAITING:
+                return run
             if run.status is RunStatus.ANALYSING:
                 run = self._analyse(run)
                 if run.status is not RunStatus.REPORTING:
@@ -282,6 +313,7 @@ class RunRunner:
 
     def _execute(self, run: Run, stop: threading.Event | None) -> Run:
         plan = cast(Plan, run.plan)
+        self._require_approved(run)
         done = self.store.completed_step_ids(run)
         for position, step in enumerate(topological_order(plan.steps)):
             if step.id in done:
@@ -301,7 +333,7 @@ class RunRunner:
             raise RunStoppedError(CANCELLED_CODE, "The run was cancelled.")
         self.deps.budget.check(
             fresh.usage,
-            started_at=cast(datetime, fresh.started_at),
+            started_at=cast(datetime, fresh.clock_started_at),
             now=self.store.clock(),
             in_flight_tokens=in_flight_tokens,
         )
@@ -313,8 +345,52 @@ class RunRunner:
         def before_llm_call() -> None:
             self._check_step(run, guarded)
 
-        guarded = GuardedProvider(self.deps.llm.provider, before_llm_call)
+        guarded = GuardedProvider(
+            self.deps.llm.provider,
+            before_llm_call,
+            lambda attempt: self._wait_to_retry(
+                run, attempt, ToolErrorCode.LLM_UNAVAILABLE
+            ),
+        )
         return LLMClient(guarded, self.deps.cfg), guarded
+
+    # ------------------------------------------------------------------
+    # Outages (RELY-1)
+    # ------------------------------------------------------------------
+
+    def _wait_to_retry(self, run: Run, attempt: int, code: ToolErrorCode) -> bool:
+        """Waits before another try; False when there is none left or no time."""
+        if attempt >= self.deps.cfg.agent_max_retries:
+            return False
+        delay = backoff_seconds(attempt, RETRY_BASE_SECONDS)
+        deadline = self.deps.budget.deadline(cast(datetime, run.clock_started_at))
+        if self.store.clock() + timedelta(seconds=delay) >= deadline:
+            return False
+        logger.warning("%s: trying again in %.1f s", code.value, delay)
+        metrics.agent_retries.add(1, {"code": code.value})
+        self.deps.sleep(delay)
+        return True
+
+    def _with_retries[T](
+        self, run: Run, guarded: GuardedProvider, call: Callable[[], T]
+    ) -> T:
+        """``call``, again when the database or Redis was unavailable."""
+        attempt = 0
+        while True:
+            try:
+                return call()
+            except (RunStoppedError, StaleRunError):
+                raise
+            except Exception as exc:
+                error = tool_error(exc)
+                if (
+                    error is None
+                    or error.code is not ToolErrorCode.DEPENDENCY_UNAVAILABLE
+                    or not self._wait_to_retry(run, attempt, error.code)
+                ):
+                    raise
+            attempt += 1
+            self._check_step(run, guarded)
 
     # ------------------------------------------------------------------
     # Planning
@@ -332,14 +408,16 @@ class RunRunner:
         ]
 
     def _plan(self, run: Run) -> Run:
-        """Plans the run (again), with what earlier steps found."""
+        """
+        Plans the run (again), with what earlier steps found. The run
+        returned has the plan, or is in ``needs_input``.
+        """
         cfg = self.deps.cfg
         failures = self._unresolved_failures(run)
         completed = self.store.completed_steps(run)
         llm, guarded = self._guarded_llm(run)
         pipeline = self.deps.build_pipeline(llm)
-        with self.deps.session_factory() as db:
-            scope = pipeline.scope(db, run.client_id)
+        scope = self._scope(run, pipeline, guarded)
         request = PlanRequest(
             objective=run.objective,
             as_of=run.as_of,
@@ -351,6 +429,7 @@ class RunRunner:
             )
             + self._computed(run, completed),
             failures=tuple(failures),
+            clarification=self.store.get_clarification(run.client_id, run.id),
         )
         done = {
             s.step_id: PlanStep(s.step_id, s.tool, dict(s.input)) for s in completed
@@ -362,18 +441,33 @@ class RunRunner:
                     llm, request, usage=run.usage, available=done
                 )
             except PlanningFailedError as exc:
-                self._charge(run, exc.usage)
+                self._charge(run, Task.PLAN, exc.usage)
                 raise RunStoppedError(RunErrorCode.PLAN_INVALID, exc.message) from exc
             except RunStoppedError:
-                self._charge(run, guarded.usage)
+                self._charge(run, Task.PLAN, guarded.usage)
                 raise
             except AppError as exc:  # the model was unavailable or refused
-                self._charge(run, guarded.usage)
+                self._charge(run, Task.PLAN, guarded.usage)
                 raise RunStoppedError(
-                    RunErrorCode.PLAN_INVALID,
+                    run_code(exc.code, RunErrorCode.PLAN_INVALID),
                     f"The planner couldn't produce a plan: {exc.public_message}",
                 ) from exc
             span.set_attribute("aibi.plan.steps", len(plan.steps))
+        cost = self._count_spend(Task.PLAN, spent)
+        if plan.questions:
+            run = self.store.ask(
+                run,
+                self.owner,
+                plan.questions,
+                ttl=self._input_ttl,
+                input_tokens=spent.input_tokens,
+                output_tokens=spent.output_tokens,
+                cost=cost,
+            )
+            metrics.agent_oversight.add(
+                1, {"kind": "clarification", "outcome": "asked"}
+            )
+            return run
         taken = {*done, *(s.step_id for s in self.store.failed_steps(run))}
         return self.store.save_plan(
             run,
@@ -382,7 +476,90 @@ class RunRunner:
             reason="; ".join(failures) if failures else None,
             input_tokens=spent.input_tokens,
             output_tokens=spent.output_tokens,
+            cost=cost,
         )
+
+    def _scope(
+        self, run: Run, pipeline: QueryPipeline, guarded: GuardedProvider
+    ) -> QueryScope:
+        """The data the client may query, read from the database."""
+
+        def read() -> QueryScope:
+            with self.deps.session_factory() as db:
+                return pipeline.scope(db, run.client_id)
+
+        try:
+            return self._with_retries(run, guarded, read)
+        except (RunStoppedError, StaleRunError):
+            raise
+        except Exception as exc:
+            error = tool_error(exc)
+            if error is None:
+                raise
+            raise RunStoppedError(
+                run_code(error.code, RunErrorCode.PLAN_INVALID),
+                f"The data to plan with couldn't be read: {error.message}",
+            ) from exc
+
+    # ------------------------------------------------------------------
+    # Approval
+    # ------------------------------------------------------------------
+
+    @property
+    def _input_ttl(self) -> timedelta:
+        return timedelta(seconds=self.deps.cfg.agent_input_ttl_seconds)
+
+    def _start_plan(self, run: Run) -> Run:
+        """On to executing the current plan, or to wait for its approval."""
+        plan = cast(Plan, run.plan)
+        estimate = self.deps.planner.estimate(plan, run.usage)
+        threshold = self.deps.cfg.agent_approval_token_threshold
+        kind, reasons = ApprovalKind.PLAN, []
+        if run.plan_approval:
+            reasons.append("You asked to approve the plan before it runs.")
+        if 0 < threshold < estimate:
+            kind = ApprovalKind.SPEND
+            reasons.append(
+                f"The analysis is estimated at {estimate} tokens, over the "
+                f"{threshold} that need no approval."
+            )
+        if self.store.list_approvals(run.client_id, run.id):
+            reasons.append("This plan replaces the one you approved: a step failed.")
+        # A plan without steps only says what the data can't answer.
+        if not reasons or not plan.steps:
+            return self.store.transition(run, RunStatus.EXECUTING, self.owner)
+        run = self.store.request_approval(
+            self._checkpoint(run),
+            self.owner,
+            kind=kind,
+            reason=" ".join(reasons),
+            estimated_tokens=estimate,
+            ttl=self._input_ttl,
+        )
+        metrics.agent_oversight.add(1, {"kind": kind.value, "outcome": "asked"})
+        return run
+
+    def _require_approved(self, run: Run) -> None:
+        """
+        The last check before steps run. ``_start_plan`` and the store
+        already see to it, so a failure here is a bug or a changed row.
+        """
+        approvals = self.store.list_approvals(run.client_id, run.id)
+        plan = cast(Plan, run.plan)
+        if not plan.steps or not (approvals or run.plan_approval):
+            return
+        latest = approvals[-1] if approvals else None
+        if (
+            latest is None
+            or latest.decision is not Decision.APPROVED
+            or latest.plan_version != run.plan_version
+            or latest.plan != plan
+        ):
+            logger.error("Refused to execute a plan that wasn't approved")
+            raise RunStoppedError(
+                RunErrorCode.NOT_APPROVED,
+                "The plan isn't the one that was approved, so it wasn't run.",
+            )
 
     def _computed(self, run: Run, completed: list[Step]) -> tuple[str, ...]:
         """Summaries of the metrics completed compute steps made."""
@@ -397,14 +574,28 @@ class RunRunner:
             if step.tool == COMPUTE
         )
 
-    def _charge(self, run: Run, usage: LLMUsage) -> None:
+    def _charge(self, run: Run, task: Task, usage: LLMUsage) -> None:
         if usage.input_tokens or usage.output_tokens:
             self.store.add_usage(
                 run,
                 self.owner,
+                task,
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
+                cost=self._count_spend(task, usage),
             )
+
+    def _count_spend(self, task: Task, usage: LLMUsage) -> Decimal | None:
+        """Adds the spend to the metrics; returns its estimated cost."""
+        for type_, tokens in (
+            ("input", usage.input_tokens),
+            ("output", usage.output_tokens),
+        ):
+            metrics.agent_run_tokens.add(tokens, {"task": task.value, "type": type_})
+        cost = cost_usd(self.deps.cfg, task, usage)
+        if cost is not None:
+            metrics.agent_run_cost.add(float(cost), {"task": task.value})
+        return cost
 
     # ------------------------------------------------------------------
     # Steps
@@ -421,7 +612,7 @@ class RunRunner:
             tool = self.deps.registry.get(step.tool)
             self.store.start_step(run, step, position, self.owner)
             llm, guarded = self._guarded_llm(run)
-            started_at = cast(datetime, run.started_at)
+            started_at = cast(datetime, run.clock_started_at)
             ctx = ToolContext(
                 cfg=self.deps.cfg,
                 client_id=run.client_id,
@@ -445,7 +636,8 @@ class RunRunner:
                 may_follow_up=self._may_follow_up(run),
             )
             try:
-                output = tool.run(tool.input_model.model_validate(step.input), ctx)
+                args = tool.input_model.model_validate(step.input)
+                output = self._with_retries(run, guarded, lambda: tool.run(args, ctx))
             except RunStoppedError as exc:
                 self._fail_step(run, step, guarded.usage, exc.code, exc.public_message)
                 raise
@@ -464,10 +656,11 @@ class RunRunner:
                 if error.replannable:
                     raise _Replan(failed, step, error) from exc
                 raise RunStoppedError(
-                    RunErrorCode.TOOL_FAILED, f"Step {step.id} failed: {error.message}"
+                    run_code(error.code, RunErrorCode.TOOL_FAILED),
+                    f"Step {step.id} failed: {error.message}",
                 ) from exc
             span.set_attribute("aibi.step.outcome", "ok")
-            self._count_step(step, "ok", guarded.usage)
+            metrics.agent_steps.add(1, {"tool": step.tool, "outcome": "ok"})
             return self.store.finish_step(
                 run,
                 step,
@@ -475,6 +668,7 @@ class RunRunner:
                 status=StepStatus.COMPLETED,
                 input_tokens=guarded.usage.input_tokens,
                 output_tokens=guarded.usage.output_tokens,
+                cost=self._count_spend(Task.SQL, guarded.usage),
                 output=output.model_dump(mode="json"),
             )
 
@@ -531,7 +725,7 @@ class RunRunner:
         self, run: Run, step: PlanStep, usage: LLMUsage, code: str, message: str
     ) -> Run:
         trace.get_current_span().set_attribute("aibi.step.outcome", code)
-        self._count_step(step, code, usage)
+        metrics.agent_steps.add(1, {"tool": step.tool, "outcome": code})
         return self.store.finish_step(
             run,
             step,
@@ -539,15 +733,10 @@ class RunRunner:
             status=StepStatus.FAILED,
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
+            cost=self._count_spend(Task.SQL, usage),
             error_code=code,
             error_message=message,
         )
-
-    @staticmethod
-    def _count_step(step: PlanStep, outcome: str, usage: LLMUsage) -> None:
-        metrics.agent_steps.add(1, {"tool": step.tool, "outcome": outcome})
-        metrics.agent_run_tokens.add(usage.input_tokens, {"type": "input"})
-        metrics.agent_run_tokens.add(usage.output_tokens, {"type": "output"})
 
     # ------------------------------------------------------------------
     # Analysis
@@ -640,7 +829,7 @@ class RunRunner:
             narration = narrate(llm, request)
         except RunStoppedError as exc:
             if exc.code == CANCELLED_CODE:
-                self._charge(run, guarded.usage)
+                self._charge(run, Task.NARRATE, guarded.usage)
                 raise
             narration = Narration(fallback_reason=exc.code)
         except AppError:
@@ -648,7 +837,7 @@ class RunRunner:
             narration = Narration(fallback_reason="llm_unavailable")
         if narration.rejected:
             logger.warning("Narrative rejected: %s", ", ".join(narration.rejected))
-        self._charge(run, guarded.usage)
+        self._charge(run, Task.NARRATE, guarded.usage)
         return narration, guarded.usage
 
     def _model_ids(self, facts: ReportFacts, narration: Narration) -> ModelIds:

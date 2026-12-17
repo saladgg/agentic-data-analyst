@@ -155,6 +155,33 @@ export interface paths {
     get: operations["get_run_api_v1_runs__run_id__get"];
     put?: never;
     post?: never;
+    /**
+     * Delete Run
+     * @description Deletes a finished run and everything it stored: plans, query results,
+     *     figures, report. 409 while it is unfinished. Can't be undone.
+     */
+    delete: operations["delete_run_api_v1_runs__run_id__delete"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/runs/{run_id}/approvals/{approval_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Decide
+     * @description Approves the plan a run in awaiting_approval waits with, and runs it
+     *     exactly as shown, or rejects it, which cancels the run. Final either
+     *     way: 409 once it is decided, expired or cancelled.
+     */
+    post: operations["decide_api_v1_runs__run_id__approvals__approval_id__post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -172,7 +199,7 @@ export interface paths {
     put?: never;
     /**
      * Cancel Run
-     * @description A queued run is cancelled at once; a running one stops before its next
+     * @description A queued or waiting run is cancelled at once; a running one stops before its next
      *     step or LLM call. 409 when the run has already finished.
      */
     post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
@@ -262,6 +289,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/runs/{run_id}/input": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Answer Questions
+     * @description Answers a run in needs_input, which then plans with the answers. 409
+     *     when it isn't waiting for them any more.
+     */
+    post: operations["answer_questions_api_v1_runs__run_id__input_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/runs/{run_id}/metrics": {
     parameters: {
       query?: never;
@@ -274,6 +322,26 @@ export interface paths {
      * @description Every number the run computed, with the evidence behind it.
      */
     get: operations["list_metrics_api_v1_runs__run_id__metrics_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/runs/{run_id}/oversight": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Oversight
+     * @description The questions and plans the run put to you, and your replies.
+     */
+    get: operations["get_oversight_api_v1_runs__run_id__oversight_get"];
     put?: never;
     post?: never;
     delete?: never;
@@ -351,6 +419,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * Ambiguity
+     * @description What a clarifying question may be about.
+     * @enum {string}
+     */
+    Ambiguity: "metric" | "period" | "segment";
     /** AnalysisRequest */
     AnalysisRequest: {
       /**
@@ -364,6 +438,74 @@ export interface components {
        * @example What was total revenue by country in 2025?
        */
       objective: string;
+      /**
+       * Plan Approval
+       * @description Wait for your approval before running the plan, and any plan that replaces it. The run stops in awaiting_approval.
+       * @default false
+       */
+      plan_approval: boolean;
+    };
+    /** AnswersRequest */
+    AnswersRequest: {
+      /**
+       * Answers
+       * @description One per question, in the order asked: an option or your own words, at most 500 characters each.
+       */
+      answers: string[];
+    };
+    /**
+     * ApprovalKind
+     * @enum {string}
+     */
+    ApprovalKind: "plan" | "spend";
+    /**
+     * ApprovalOut
+     * @description One plan put to you before it runs, and what was decided.
+     */
+    ApprovalOut: {
+      /** Assumptions */
+      assumptions: string[];
+      /** Comment */
+      comment: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Decided At */
+      decided_at: string | null;
+      /**
+       * Decided By
+       * @description The client id of the API key.
+       */
+      decided_by: string | null;
+      /** @description Null while it waits. expired: nobody decided in time. withdrawn: the run was cancelled first. */
+      decision: components["schemas"]["Decision"] | null;
+      /**
+       * Estimated Tokens
+       * @description An estimate of the run's LLM tokens once these steps have run, those already spent included and the report's text not.
+       */
+      estimated_tokens: number;
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      /** Id */
+      id: string;
+      /** @description plan (you asked to approve it) or spend (its estimated tokens are over the server's threshold). */
+      kind: components["schemas"]["ApprovalKind"];
+      /** Objective Restated */
+      objective_restated: string;
+      /** Plan Version */
+      plan_version: number;
+      /** Reason */
+      reason: string;
+      /**
+       * Steps
+       * @description What was put to you; exactly these steps run once approved.
+       */
+      steps: components["schemas"]["PlanStepOut"][];
     };
     /** BulletList */
     BulletList: {
@@ -448,6 +590,33 @@ export interface components {
        */
       type: "chart";
     };
+    /** ClarificationOut */
+    ClarificationOut: {
+      /** Answered At */
+      answered_at: string | null;
+      /**
+       * Answered By
+       * @description The client id of the API key.
+       */
+      answered_by: string | null;
+      /**
+       * Answers
+       * @description One per question, in order; null until answered.
+       */
+      answers: string[] | null;
+      /**
+       * Asked At
+       * Format: date-time
+       */
+      asked_at: string;
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      /** Questions */
+      questions: components["schemas"]["QuestionOut"][];
+    };
     /** CodeBlock */
     CodeBlock: {
       /** Code */
@@ -472,6 +641,24 @@ export interface components {
        */
       type: string;
     };
+    /**
+     * Decision
+     * @enum {string}
+     */
+    Decision: "approved" | "rejected" | "expired" | "withdrawn";
+    /** DecisionRequest */
+    DecisionRequest: {
+      /**
+       * Comment
+       * @description Kept with the decision. No model reads it.
+       */
+      comment?: string | null;
+      /**
+       * Decision
+       * @enum {string}
+       */
+      decision: "approve" | "reject";
+    };
     /** DenominatorOut */
     DenominatorOut: {
       /** Label */
@@ -483,7 +670,7 @@ export interface components {
     ErrorResponse: {
       /**
        * Code
-       * @description Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found.
+       * @description Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found, approval_not_found, run_not_waiting, invalid_answers.
        */
       code: string;
       /**
@@ -522,7 +709,7 @@ export interface components {
       };
       /**
        * Type
-       * @description status, plan, step_started, step_finished, validation or cancel_requested.
+       * @description status, plan, step_started, step_finished, validation, report, cancel_requested, clarification_requested, clarification_answered, approval_requested or approval_decided.
        */
       type: string;
     };
@@ -866,6 +1053,19 @@ export interface components {
       warnings: string[];
     };
     /**
+     * OversightResponse
+     * @description What the run asked people, and what they said.
+     */
+    OversightResponse: {
+      /**
+       * Approvals
+       * @description Oldest first.
+       */
+      approvals: components["schemas"]["ApprovalOut"][];
+      /** @description Null if it asked nothing. */
+      clarification: components["schemas"]["ClarificationOut"] | null;
+    };
+    /**
      * PageRequest
      * @description The next page of an earlier answer.
      */
@@ -1026,6 +1226,17 @@ export interface components {
       /** Truncated */
       truncated: boolean;
     };
+    /** QuestionOut */
+    QuestionOut: {
+      about: components["schemas"]["Ambiguity"];
+      /**
+       * Options
+       * @description Suggested answers; any other text is an answer too.
+       */
+      options: string[];
+      /** Text */
+      text: string;
+    };
     /** ReadyResponse */
     ReadyResponse: {
       /** Checks */
@@ -1088,7 +1299,7 @@ export interface components {
     RunErrorOut: {
       /**
        * Code
-       * @description budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost or internal.
+       * @description budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, llm_unavailable, dependency_unavailable, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.
        */
       code: string;
       /** Message */
@@ -1108,7 +1319,7 @@ export interface components {
        * Format: date-time
        */
       created_at: string;
-      /** @description Why the run failed (failed runs only). */
+      /** @description Why the run failed, or was cancelled without a cancel request; otherwise null. */
       error: components["schemas"]["RunErrorOut"] | null;
       /** Finished At */
       finished_at: string | null;
@@ -1132,6 +1343,11 @@ export interface components {
        */
       plan: components["schemas"]["PlanStepOut"][] | null;
       /**
+       * Plan Approval
+       * @description Whether you asked to approve its plans.
+       */
+      plan_approval: boolean;
+      /**
        * Plan Version
        * @description 1 for the first plan, +1 per re-plan; 0 before planning.
        */
@@ -1140,6 +1356,11 @@ export interface components {
       started_at: string | null;
       status: components["schemas"]["RunStatus"];
       usage: components["schemas"]["RunUsageOut"];
+      /**
+       * Wait Expires At
+       * @description While it waits for you: when it is cancelled if you don't reply.
+       */
+      wait_expires_at: string | null;
     };
     /** RunListResponse */
     RunListResponse: {
@@ -1149,7 +1370,8 @@ export interface components {
     /**
      * RunResponse
      * @description A run's state. Poll it (or its events) until ``status`` is completed,
-     *     failed or cancelled.
+     *     failed or cancelled. In needs_input and awaiting_approval it waits for
+     *     you: ``GET /runs/{id}/oversight`` says for what.
      */
     RunResponse: {
       /**
@@ -1164,7 +1386,7 @@ export interface components {
        * Format: date-time
        */
       created_at: string;
-      /** @description Why the run failed (failed runs only). */
+      /** @description Why the run failed, or was cancelled without a cancel request; otherwise null. */
       error: components["schemas"]["RunErrorOut"] | null;
       /** Finished At */
       finished_at: string | null;
@@ -1183,6 +1405,11 @@ export interface components {
        */
       plan: components["schemas"]["PlanStepOut"][] | null;
       /**
+       * Plan Approval
+       * @description Whether you asked to approve its plans.
+       */
+      plan_approval: boolean;
+      /**
        * Plan Version
        * @description 1 for the first plan, +1 per re-plan; 0 before planning.
        */
@@ -1191,6 +1418,11 @@ export interface components {
       started_at: string | null;
       status: components["schemas"]["RunStatus"];
       usage: components["schemas"]["RunUsageOut"];
+      /**
+       * Wait Expires At
+       * @description While it waits for you: when it is cancelled if you don't reply.
+       */
+      wait_expires_at: string | null;
     };
     /**
      * RunStatus
@@ -1199,6 +1431,8 @@ export interface components {
     RunStatus:
       | "queued"
       | "planning"
+      | "needs_input"
+      | "awaiting_approval"
       | "executing"
       | "replanning"
       | "analysing"
@@ -1210,6 +1444,18 @@ export interface components {
     RunUsageOut: {
       /** Ask Data Calls */
       ask_data_calls: number;
+      /**
+       * By Task
+       * @description The tokens by what they were for: plan, sql or narrate. Empty for runs from before this was recorded.
+       */
+      by_task: {
+        [key: string]: components["schemas"]["TaskUsageOut"];
+      };
+      /**
+       * Estimated Cost Usd
+       * @description From the server's price list, at the time; null when a model the run used has no price in it.
+       */
+      estimated_cost_usd: string | null;
       /** Input Tokens */
       input_tokens: number;
       /** Output Tokens */
@@ -1339,11 +1585,20 @@ export interface components {
        */
       numeric: boolean;
     };
+    /** TaskUsageOut */
+    TaskUsageOut: {
+      /** Estimated Cost Usd */
+      estimated_cost_usd: string | null;
+      /** Input Tokens */
+      input_tokens: number;
+      /** Output Tokens */
+      output_tokens: number;
+    };
     /** ValidationErrorResponse */
     ValidationErrorResponse: {
       /**
        * Code
-       * @description Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found.
+       * @description Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found, approval_not_found, run_not_waiting, invalid_answers.
        */
       code: string;
       /**
@@ -1684,7 +1939,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -1693,7 +1948,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -1711,7 +1966,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -1783,7 +2038,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -1792,7 +2047,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -1810,7 +2065,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -1868,7 +2123,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -1877,7 +2132,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -1895,7 +2150,180 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ValidationErrorResponse"];
+        };
+      };
+      /** @description Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs). */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Postgres or Redis is unavailable (dependency_unavailable). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  delete_run_api_v1_runs__run_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Missing or unknown API key (unauthorized). */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Request body too large (request_too_large). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ValidationErrorResponse"];
+        };
+      };
+      /** @description Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs). */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Postgres or Redis is unavailable (dependency_unavailable). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  decide_api_v1_runs__run_id__approvals__approval_id__post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+        approval_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DecisionRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RunResponse"];
+        };
+      };
+      /** @description Missing or unknown API key (unauthorized). */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Request body too large (request_too_large). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -1953,7 +2381,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -1962,7 +2390,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -1980,7 +2408,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2041,7 +2469,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2050,7 +2478,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2068,7 +2496,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2126,7 +2554,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2135,7 +2563,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2153,7 +2581,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2212,7 +2640,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2221,7 +2649,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2239,7 +2667,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2297,7 +2725,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2306,7 +2734,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2324,7 +2752,96 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ValidationErrorResponse"];
+        };
+      };
+      /** @description Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs). */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Postgres or Redis is unavailable (dependency_unavailable). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  answer_questions_api_v1_runs__run_id__input_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AnswersRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RunResponse"];
+        };
+      };
+      /** @description Missing or unknown API key (unauthorized). */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Request body too large (request_too_large). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2382,7 +2899,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2391,7 +2908,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2409,7 +2926,92 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ValidationErrorResponse"];
+        };
+      };
+      /** @description Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs). */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Postgres or Redis is unavailable (dependency_unavailable). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  get_oversight_api_v1_runs__run_id__oversight_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OversightResponse"];
+        };
+      };
+      /** @description Missing or unknown API key (unauthorized). */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Request body too large (request_too_large). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2467,7 +3069,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2476,7 +3078,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2494,7 +3096,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2557,7 +3159,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2566,7 +3168,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2584,7 +3186,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2653,7 +3255,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2662,7 +3264,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2680,7 +3282,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -2738,7 +3340,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it. */
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -2747,7 +3349,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2765,7 +3367,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict). */
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
       422: {
         headers: {
           [name: string]: unknown;

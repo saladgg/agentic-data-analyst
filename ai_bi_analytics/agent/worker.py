@@ -13,6 +13,10 @@ SIGTERM or SIGINT stops claiming, lets each run finish its current step,
 and gives the unfinished runs back. ``AGENT_WORKER_LIVENESS_FILE`` is
 touched on every poll, for a container health check.
 
+A run waiting for a person holds no worker. Each poll also cancels the
+runs that waited longer than ``AGENT_INPUT_TTL_SECONDS``. Every hour it
+deletes the runs past ``AGENT_RUN_RETENTION_DAYS``, if that is set.
+
 With ``AGENT_EXECUTION=inline`` the API process uses the same class to run
 each submitted run once it has responded (``run_inline``).
 """
@@ -23,20 +27,26 @@ import signal
 import socket
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from ai_bi_analytics.agent.models import Run
+from ai_bi_analytics.agent.oversight import expire_waits
 from ai_bi_analytics.agent.runner import RunRunner
+from ai_bi_analytics.agent.store import PURGE_BATCH
+from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 
 if TYPE_CHECKING:  # pragma: no cover
     from ai_bi_analytics.agent.service import AgentServices
 
 logger = logging.getLogger(__name__)
+PURGE_INTERVAL_SECONDS = 3600.0
 
 
 def worker_owner(kind: str) -> str:
@@ -58,6 +68,7 @@ class Worker:
         self.liveness_file = liveness_file
         self.stop = threading.Event()
         self.heartbeat_interval = cfg.agent_lease_seconds / 3
+        self._next_purge = time.monotonic()
 
     @property
     def owner(self) -> str:
@@ -115,6 +126,8 @@ class Worker:
         with ThreadPoolExecutor(concurrency, thread_name_prefix="run") as pool:
             while not self.stop.is_set():
                 self._touch_liveness()
+                self._expire_waits()
+                self._purge()
                 if not slots.acquire(timeout=poll):
                     continue
                 try:
@@ -138,6 +151,34 @@ class Worker:
             logger.exception("Run %s crashed the worker thread", run.id)
         finally:
             slots.release()
+
+    def _expire_waits(self) -> None:
+        try:
+            expire_waits(self.store)
+        except Exception:
+            logger.warning("Ending expired waits failed", exc_info=True)
+
+    def _purge(self) -> None:
+        """
+        Deletes runs past retention: one batch per poll while there are
+        more, then nothing for an hour.
+        """
+        days = self.cfg.agent_run_retention_days
+        if days == 0 or time.monotonic() < self._next_purge:
+            return
+        self._next_purge = time.monotonic() + PURGE_INTERVAL_SECONDS
+        try:
+            purged = self.store.purge_finished(
+                self.store.clock() - timedelta(days=days)
+            )
+        except Exception:
+            logger.warning("Deleting old runs failed", exc_info=True)
+            return
+        if purged:
+            logger.info("Deleted %d runs older than %d days", purged, days)
+            metrics.agent_runs_deleted.add(purged, {"reason": "retention"})
+        if purged == PURGE_BATCH:
+            self._next_purge = time.monotonic()
 
     def _touch_liveness(self) -> None:
         if self.liveness_file is not None:

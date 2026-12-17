@@ -19,12 +19,13 @@ const ROUTES: [method: string, path: RegExp, params: string[]][] = [
   ["GET", /^runs$/, ["limit", "status"]],
   ["POST", /^runs$/, []],
   ["GET", new RegExp(`^${RUN}$`), []],
-  ["GET", new RegExp(`^${RUN}/(plan|steps|findings|metrics)$`), []],
+  ["GET", new RegExp(`^${RUN}/(plan|steps|findings|metrics|oversight)$`), []],
   ["GET", new RegExp(`^${RUN}/events$`), ["after"]],
   ["GET", new RegExp(`^${RUN}/evidence/[0-9a-f-]{36}$`), []],
   ["GET", new RegExp(`^${RUN}/report$`), ["profile", "format"]],
   ["POST", new RegExp(`^${RUN}/report$`), ["profile"]],
-  ["POST", new RegExp(`^${RUN}/cancel$`), []],
+  ["POST", new RegExp(`^${RUN}/(cancel|input)$`), []],
+  ["POST", new RegExp(`^${RUN}/approvals/[0-9a-f-]{36}$`), []],
 ];
 
 const RESPONSE_HEADERS = [

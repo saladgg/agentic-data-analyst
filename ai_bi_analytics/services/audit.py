@@ -134,6 +134,8 @@ def build_audit_log(cfg: Settings) -> AuditLog | None:
     engine = create_engine(
         url,
         pool_pre_ping=True,
+        # Not in the log of a failed write either.
+        hide_parameters=True,
         # One short INSERT per request.
         **({"pool_size": 2, "max_overflow": 4} if postgres else {}),
         connect_args={"connect_timeout": cfg.db_connect_timeout_seconds}

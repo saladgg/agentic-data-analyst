@@ -1,15 +1,21 @@
 """
 Request and response schemas for analysis runs (agent backlog RUN-7,
-RUN-9, VAL-1).
+RUN-9, VAL-1, HITL-1, HITL-2).
 """
 
 from datetime import date, datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from ai_bi_analytics.agent.models import (
+    Ambiguity,
+    Approval,
+    ApprovalKind,
     Caveat,
+    Clarification,
+    Decision,
     Evidence,
     Finding,
     FindingKind,
@@ -20,11 +26,14 @@ from ai_bi_analytics.agent.models import (
     Run,
     RunEvent,
     RunStatus,
+    RunUsage,
     Step,
     StepStatus,
 )
 from ai_bi_analytics.core.config import get_settings
 from ai_bi_analytics.schemas.query import clean_user_text
+
+MAX_ANSWER_LENGTH = 500
 
 
 class AnalysisRequest(BaseModel):
@@ -43,6 +52,13 @@ class AnalysisRequest(BaseModel):
             "the analysis can be reproduced."
         ),
     )
+    plan_approval: bool = Field(
+        default=False,
+        description=(
+            "Wait for your approval before running the plan, and any plan "
+            "that replaces it. The run stops in awaiting_approval."
+        ),
+    )
 
     @field_validator("objective")
     @classmethod
@@ -56,10 +72,18 @@ class RunErrorOut(BaseModel):
     code: str = Field(
         description=(
             "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, "
-            "validation_failed, worker_lost or internal."
+            "validation_failed, worker_lost, llm_unavailable, "
+            "dependency_unavailable, not_approved or internal. Of a "
+            "cancelled run: input_expired, approval_expired or approval_rejected."
         )
     )
     message: str
+
+
+class TaskUsageOut(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    estimated_cost_usd: str | None
 
 
 class RunUsageOut(BaseModel):
@@ -67,6 +91,40 @@ class RunUsageOut(BaseModel):
     output_tokens: int
     ask_data_calls: int
     steps_completed: int
+    by_task: dict[str, TaskUsageOut] = Field(
+        description=(
+            "The tokens by what they were for: plan, sql or narrate. Empty for "
+            "runs from before this was recorded."
+        )
+    )
+    estimated_cost_usd: str | None = Field(
+        description=(
+            "From the server's price list, at the time; null when a model the "
+            "run used has no price in it."
+        )
+    )
+
+    @classmethod
+    def from_usage(cls, usage: RunUsage) -> "RunUsageOut":
+        return cls(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            ask_data_calls=usage.ask_data_calls,
+            steps_completed=usage.steps_completed,
+            by_task={
+                task: TaskUsageOut(
+                    input_tokens=spent.input_tokens,
+                    output_tokens=spent.output_tokens,
+                    estimated_cost_usd=_usd(spent.cost_usd),
+                )
+                for task, spent in usage.by_task.items()
+            },
+            estimated_cost_usd=_usd(usage.cost_usd),
+        )
+
+
+def _usd(cost: Decimal | None) -> str | None:
+    return None if cost is None else format(cost, ".6f")
 
 
 class PlanStepOut(BaseModel):
@@ -88,7 +146,8 @@ class PlanStepOut(BaseModel):
 class RunResponse(BaseModel):
     """
     A run's state. Poll it (or its events) until ``status`` is completed,
-    failed or cancelled.
+    failed or cancelled. In needs_input and awaiting_approval it waits for
+    you: ``GET /runs/{id}/oversight`` says for what.
     """
 
     id: str
@@ -100,7 +159,10 @@ class RunResponse(BaseModel):
     finished_at: datetime | None
     cancel_requested: bool
     error: RunErrorOut | None = Field(
-        description="Why the run failed (failed runs only)."
+        description=(
+            "Why the run failed, or was cancelled without a cancel request; "
+            "otherwise null."
+        )
     )
     usage: RunUsageOut
     plan: list[PlanStepOut] | None = Field(
@@ -118,6 +180,10 @@ class RunResponse(BaseModel):
             "completed run with no steps has only this."
         )
     )
+    plan_approval: bool = Field(description="Whether you asked to approve its plans.")
+    wait_expires_at: datetime | None = Field(
+        description="While it waits for you: when it is cancelled if you don't reply."
+    )
 
     @classmethod
     def from_run(cls, run: Run) -> "RunResponse":
@@ -133,17 +199,14 @@ class RunResponse(BaseModel):
             error=RunErrorOut(code=run.error_code, message=run.error_message or "")
             if run.error_code
             else None,
-            usage=RunUsageOut(
-                input_tokens=run.usage.input_tokens,
-                output_tokens=run.usage.output_tokens,
-                ask_data_calls=run.usage.ask_data_calls,
-                steps_completed=run.usage.steps_completed,
-            ),
+            usage=RunUsageOut.from_usage(run.usage),
             plan=[PlanStepOut.from_step(s) for s in run.plan.steps]
             if run.plan
             else None,
             plan_version=run.plan_version,
             limitation=run.plan.limitation if run.plan else None,
+            plan_approval=run.plan_approval,
+            wait_expires_at=run.wait_expires_at,
         )
 
 
@@ -209,7 +272,9 @@ class EventOut(BaseModel):
     at: datetime
     type: str = Field(
         description=(
-            "status, plan, step_started, step_finished, validation or cancel_requested."
+            "status, plan, step_started, step_finished, validation, report, "
+            "cancel_requested, clarification_requested, clarification_answered, "
+            "approval_requested or approval_decided."
         )
     )
     payload: dict[str, Any]
@@ -265,6 +330,140 @@ class PlanOut(BaseModel):
 class PlanHistoryResponse(BaseModel):
     current: PlanOut | None = Field(description="Null until the run is planned.")
     superseded: list[PlanOut] = Field(description="Earlier plans, oldest first.")
+
+
+class QuestionOut(BaseModel):
+    about: Ambiguity
+    text: str
+    options: list[str] = Field(
+        description="Suggested answers; any other text is an answer too."
+    )
+
+
+class ClarificationOut(BaseModel):
+    questions: list[QuestionOut]
+    asked_at: datetime
+    expires_at: datetime
+    answers: list[str] | None = Field(
+        description="One per question, in order; null until answered."
+    )
+    answered_at: datetime | None
+    answered_by: str | None = Field(description="The client id of the API key.")
+
+    @classmethod
+    def from_clarification(cls, asked: Clarification) -> "ClarificationOut":
+        return cls(
+            questions=[
+                QuestionOut(about=q.about, text=q.text, options=list(q.options))
+                for q in asked.questions
+            ],
+            asked_at=asked.asked_at,
+            expires_at=asked.expires_at,
+            answers=None if asked.answers is None else list(asked.answers),
+            answered_at=asked.answered_at,
+            answered_by=asked.answered_by,
+        )
+
+
+class ApprovalOut(BaseModel):
+    """One plan put to you before it runs, and what was decided."""
+
+    id: str
+    kind: ApprovalKind = Field(
+        description=(
+            "plan (you asked to approve it) or spend (its estimated tokens are "
+            "over the server's threshold)."
+        )
+    )
+    reason: str
+    plan_version: int
+    objective_restated: str
+    assumptions: list[str]
+    steps: list[PlanStepOut] = Field(
+        description="What was put to you; exactly these steps run once approved."
+    )
+    estimated_tokens: int = Field(
+        description=(
+            "An estimate of the run's LLM tokens once these steps have run, "
+            "those already spent included and the report's text not."
+        )
+    )
+    created_at: datetime
+    expires_at: datetime
+    decision: Decision | None = Field(
+        description=(
+            "Null while it waits. expired: nobody decided in time. withdrawn: "
+            "the run was cancelled first."
+        )
+    )
+    decided_by: str | None = Field(description="The client id of the API key.")
+    decided_at: datetime | None
+    comment: str | None
+
+    @classmethod
+    def from_approval(cls, approval: Approval) -> "ApprovalOut":
+        return cls(
+            id=approval.id,
+            kind=approval.kind,
+            reason=approval.reason,
+            plan_version=approval.plan_version,
+            objective_restated=approval.plan.objective_restated,
+            assumptions=list(approval.plan.assumptions),
+            steps=[PlanStepOut.from_step(s) for s in approval.plan.steps],
+            estimated_tokens=approval.estimated_tokens,
+            created_at=approval.created_at,
+            expires_at=approval.expires_at,
+            decision=approval.decision,
+            decided_by=approval.decided_by,
+            decided_at=approval.decided_at,
+            comment=approval.comment,
+        )
+
+
+class OversightResponse(BaseModel):
+    """What the run asked people, and what they said."""
+
+    clarification: ClarificationOut | None = Field(
+        description="Null if it asked nothing."
+    )
+    approvals: list[ApprovalOut] = Field(description="Oldest first.")
+
+
+class AnswersRequest(BaseModel):
+    answers: list[str] = Field(
+        min_length=1,
+        max_length=10,
+        description=(
+            "One per question, in the order asked: an option or your own words, "
+            f"at most {MAX_ANSWER_LENGTH} characters each."
+        ),
+    )
+
+    @field_validator("answers")
+    @classmethod
+    def clean_answers(cls, values: list[str]) -> list[str]:
+        return [
+            clean_user_text(v, "each answer", MAX_ANSWER_LENGTH, min_length=1)
+            for v in values
+        ]
+
+
+class DecisionRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    comment: str | None = Field(
+        default=None,
+        max_length=MAX_ANSWER_LENGTH,
+        description="Kept with the decision. No model reads it.",
+    )
+
+    @field_validator("comment")
+    @classmethod
+    def clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return (
+            clean_user_text(value, "comment", MAX_ANSWER_LENGTH, min_length=0) or None
+        )
 
 
 class ColumnOut(BaseModel):

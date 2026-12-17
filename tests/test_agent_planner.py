@@ -5,11 +5,19 @@ for re-plans, and the one re-prompt before ``plan_invalid``.
 """
 
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
 from ai_bi_analytics.agent.budget import RunBudget
-from ai_bi_analytics.agent.models import Plan, PlanPeriod, PlanStep, RunUsage
+from ai_bi_analytics.agent.models import (
+    Ambiguity,
+    Plan,
+    PlanPeriod,
+    PlanStep,
+    Question,
+    RunUsage,
+)
 from ai_bi_analytics.agent.planner import (
     EMPTY,
     PLAN_RULES,
@@ -485,3 +493,56 @@ def test_renumber_follows_compute_inputs():
 
     assert [s.input.get("input") for s in renumbered.steps] == [None, "s3", "s1"]
     assert renumbered.period == plan.period
+
+
+# ---------------------------------------------------------------------------
+# Questions (HITL-1)
+# ---------------------------------------------------------------------------
+
+ASKED = {"about": "period", "text": " When? ", "options": ["2024", "2024", "2025"]}
+
+
+def test_parse_questions():
+    plan = parse_plan(plan_json(questions=[ASKED]), REGISTRY)
+
+    assert plan.questions == (Question(Ambiguity.PERIOD, "When?", ("2024", "2025")),)
+    validate_plan(
+        plan,
+        registry=REGISTRY,
+        budget=BUDGET,
+        usage=RunUsage(),
+        ask_data_token_estimate=1000,
+        may_ask=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "When?",
+        {**ASKED, "text": " "},
+        {**ASKED, "about": "colour"},
+        {**ASKED, "about": ["period"]},
+        {**ASKED, "options": ["2024", "2024"]},
+    ],
+)
+def test_unusable_questions_are_rejected(question):
+    with pytest.raises(PlanInvalidError, match='each of "questions" needs'):
+        parse_plan(plan_json(questions=[question]), REGISTRY)
+
+
+def test_questions_have_their_place_and_number():
+    question = Question(Ambiguity.PERIOD, "When?", ("2024", "2025"))
+    plan = Plan((ask("s1"),), questions=(question,) * 3)
+
+    with pytest.raises(PlanInvalidError) as error:
+        validate(plan)
+
+    for problem in ("you may not ask", "not both", "3 questions; ask at most 2"):
+        assert problem in str(error.value)
+
+
+def test_asking_is_only_possible_before_anything_ran():
+    assert REQUEST.may_ask
+    for change in ({"evidence": ("e",)}, {"failures": ("f",)}):
+        assert not replace(REQUEST, **change).may_ask

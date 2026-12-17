@@ -81,7 +81,9 @@ def register() -> None:
                 planned = next((c for o, c in runs.items() if o in prompt), None)
                 if planned is None:
                     return Completion("not a plan", LLMUsage())
-                self.run = AgentReplayProvider(planned)
+                # A plan made with answers continues with the recording.
+                if self.run is None or "<answers>\n" not in prompt:
+                    self.run = AgentReplayProvider(planned)
             elif task == "sql_query" and "<question>" in prompt:
                 # A correction continues with the recording, too.
                 if self.asks is None or "<error>" not in prompt:

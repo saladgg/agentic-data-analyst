@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 from ai_bi_analytics.agent.models import ASK_DATA, RunErrorCode, RunUsage
 from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.errors import RunStoppedError
+from ai_bi_analytics.core.errors import LLMUnavailableError, RunStoppedError
 from ai_bi_analytics.services.llm_client import (
     ChatProvider,
     Completion,
@@ -87,11 +87,21 @@ class GuardedProvider:
     A ``ChatProvider`` that calls ``before_call`` (cancellation and budget
     checks) before each completion, and adds up what the step spent. Wraps
     the process's shared provider for one step; closing it closes nothing.
+
+    When the model is unavailable for a reason that may pass, ``wait`` is
+    called with the number of earlier tries: True once it has waited, for
+    another try (RELY-1).
     """
 
-    def __init__(self, inner: ChatProvider, before_call: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        inner: ChatProvider,
+        before_call: Callable[[], None],
+        wait: Callable[[int], bool] = lambda _attempt: False,
+    ) -> None:
         self._inner = inner
         self._before_call = before_call
+        self._wait = wait
         self.usage = LLMUsage()
 
     @property
@@ -107,16 +117,24 @@ class GuardedProvider:
         max_tokens: int,
         response_format: ResponseFormat | None = None,
     ) -> Completion:
-        self._before_call()
-        completion = self._inner.complete(
-            system=system,
-            prompt=prompt,
-            model=model,
-            max_tokens=max_tokens,
-            response_format=response_format,
-        )
-        self.usage += completion.usage
-        return completion
+        attempt = 0
+        while True:
+            self._before_call()
+            try:
+                completion = self._inner.complete(
+                    system=system,
+                    prompt=prompt,
+                    model=model,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                )
+            except LLMUnavailableError as exc:
+                if not exc.retryable or not self._wait(attempt):
+                    raise
+                attempt += 1
+                continue
+            self.usage += completion.usage
+            return completion
 
     def close(self) -> None:
         """The inner provider belongs to the process."""

@@ -179,6 +179,73 @@ test("a running investigation can be cancelled", async ({ page }) => {
   await expect(page.getByRole("status")).toHaveText("Cancelled", { timeout: 20_000 });
 });
 
+test("an ambiguous question is asked about before anything runs", async ({ page }) => {
+  await investigate(page, "Which country is doing worst?");
+
+  await expect(page.getByRole("status")).toHaveText("Waiting for your answer", {
+    timeout: 15_000,
+  });
+  await expect(page.getByText(/^Cancelled in \d h \d+ min/)).toBeVisible();
+  await accessible(page);
+  await page.getByLabel("Change in revenue").check();
+  // Not sent with a question still open.
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("status")).toHaveText("Waiting for your answer");
+  await page.getByLabel("Your own answer: Over which period?").fill("July to December");
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await expect(page.getByRole("region", { name: "Summary" })).toContainText(
+    "Revenue for Uganda fell by 83.3%",
+    {
+      timeout: 20_000,
+    },
+  );
+  await page.getByText("Questions and approvals").click();
+  await expect(page.getByText("July to December", { exact: true })).toBeVisible();
+  await accessible(page);
+});
+
+async function askToApprove(page: Page) {
+  await page.goto("/investigations");
+  await page.getByLabel("What do you want to find out?").fill(MILESTONE);
+  await page.getByLabel("Count back from").fill("2025-12-31");
+  await page.getByLabel("Let me approve the plan before it runs").check();
+  await page.getByRole("button", { name: "Investigate" }).click();
+  const panel = page.getByRole("region", { name: "Run this plan?" });
+  await expect(panel).toContainText("about 3,000 model tokens", { timeout: 15_000 });
+  return panel;
+}
+
+test("a plan runs once it is approved", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const panel = await askToApprove(page);
+  await expect(page.getByRole("list", { name: "Steps" })).toContainText("(waiting)");
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  await accessible(page);
+  await panel.getByRole("button", { name: "Approve and run" }).click();
+  await expect(page.getByRole("region", { name: "Summary" })).toContainText("-83.3%", {
+    timeout: 20_000,
+  });
+});
+
+test("a rejected plan is not run", async ({ page }) => {
+  const panel = await askToApprove(page);
+  await panel.getByLabel(/^Comment/).fill("Only Uganda, please");
+  await panel.getByRole("button", { name: "Reject and stop" }).click();
+  await expect(page.getByRole("status")).toHaveText("Cancelled", { timeout: 15_000 });
+  await expect(
+    page.getByText("The plan was rejected, so it wasn't run."),
+  ).toBeVisible();
+  await page.getByText("Questions and approvals").click();
+  await expect(page.getByText("Only Uganda, please")).toBeVisible();
+  await accessible(page);
+  await page.getByRole("link", { name: "Change it and try again" }).click();
+  await expect(page.getByLabel("Let me approve the plan before it runs")).toBeChecked();
+});
+
 test("an unknown investigation and address", async ({ page }) => {
   await page.goto("/investigations/00000000-0000-4000-8000-000000000000");
   await expect(page.getByRole("main").getByRole("alert")).toContainText("No such run");

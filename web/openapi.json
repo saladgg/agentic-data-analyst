@@ -1,6 +1,16 @@
 {
   "components": {
     "schemas": {
+      "Ambiguity": {
+        "description": "What a clarifying question may be about.",
+        "enum": [
+          "metric",
+          "period",
+          "segment"
+        ],
+        "title": "Ambiguity",
+        "type": "string"
+      },
       "AnalysisRequest": {
         "properties": {
           "as_of": {
@@ -23,12 +33,164 @@
             ],
             "title": "Objective",
             "type": "string"
+          },
+          "plan_approval": {
+            "default": false,
+            "description": "Wait for your approval before running the plan, and any plan that replaces it. The run stops in awaiting_approval.",
+            "title": "Plan Approval",
+            "type": "boolean"
           }
         },
         "required": [
           "objective"
         ],
         "title": "AnalysisRequest",
+        "type": "object"
+      },
+      "AnswersRequest": {
+        "properties": {
+          "answers": {
+            "description": "One per question, in the order asked: an option or your own words, at most 500 characters each.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "AnswersRequest",
+        "type": "object"
+      },
+      "ApprovalKind": {
+        "enum": [
+          "plan",
+          "spend"
+        ],
+        "title": "ApprovalKind",
+        "type": "string"
+      },
+      "ApprovalOut": {
+        "description": "One plan put to you before it runs, and what was decided.",
+        "properties": {
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Assumptions",
+            "type": "array"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client id of the API key.",
+            "title": "Decided By"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null while it waits. expired: nobody decided in time. withdrawn: the run was cancelled first."
+          },
+          "estimated_tokens": {
+            "description": "An estimate of the run's LLM tokens once these steps have run, those already spent included and the report's text not.",
+            "title": "Estimated Tokens",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ApprovalKind",
+            "description": "plan (you asked to approve it) or spend (its estimated tokens are over the server's threshold)."
+          },
+          "objective_restated": {
+            "title": "Objective Restated",
+            "type": "string"
+          },
+          "plan_version": {
+            "title": "Plan Version",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "steps": {
+            "description": "What was put to you; exactly these steps run once approved.",
+            "items": {
+              "$ref": "#/components/schemas/PlanStepOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "reason",
+          "plan_version",
+          "objective_restated",
+          "assumptions",
+          "steps",
+          "estimated_tokens",
+          "created_at",
+          "expires_at",
+          "decision",
+          "decided_by",
+          "decided_at",
+          "comment"
+        ],
+        "title": "ApprovalOut",
         "type": "object"
       },
       "BulletList": {
@@ -224,6 +386,76 @@
         "title": "ChartBlock",
         "type": "object"
       },
+      "ClarificationOut": {
+        "properties": {
+          "answered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client id of the API key.",
+            "title": "Answered By"
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One per question, in order; null until answered.",
+            "title": "Answers"
+          },
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOut"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions",
+          "asked_at",
+          "expires_at",
+          "answers",
+          "answered_at",
+          "answered_by"
+        ],
+        "title": "ClarificationOut",
+        "type": "object"
+      },
       "CodeBlock": {
         "additionalProperties": false,
         "properties": {
@@ -276,6 +508,46 @@
         "title": "ColumnOut",
         "type": "object"
       },
+      "Decision": {
+        "enum": [
+          "approved",
+          "rejected",
+          "expired",
+          "withdrawn"
+        ],
+        "title": "Decision",
+        "type": "string"
+      },
+      "DecisionRequest": {
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kept with the decision. No model reads it.",
+            "title": "Comment"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "DecisionRequest",
+        "type": "object"
+      },
       "DenominatorOut": {
         "properties": {
           "label": {
@@ -297,7 +569,7 @@
       "ErrorResponse": {
         "properties": {
           "code": {
-            "description": "Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found.",
+            "description": "Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found, approval_not_found, run_not_waiting, invalid_answers.",
             "title": "Code",
             "type": "string"
           },
@@ -359,7 +631,7 @@
             "type": "object"
           },
           "type": {
-            "description": "status, plan, step_started, step_finished, validation or cancel_requested.",
+            "description": "status, plan, step_started, step_finished, validation, report, cancel_requested, clarification_requested, clarification_answered, approval_requested or approval_decided.",
             "title": "Type",
             "type": "string"
           }
@@ -1088,6 +1360,36 @@
         "title": "NarrativeInfo",
         "type": "object"
       },
+      "OversightResponse": {
+        "description": "What the run asked people, and what they said.",
+        "properties": {
+          "approvals": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalOut"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "clarification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClarificationOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null if it asked nothing."
+          }
+        },
+        "required": [
+          "clarification",
+          "approvals"
+        ],
+        "title": "OversightResponse",
+        "type": "object"
+      },
       "PageRequest": {
         "description": "The next page of an earlier answer.",
         "properties": {
@@ -1423,6 +1725,32 @@
         "title": "QueryResponse",
         "type": "object"
       },
+      "QuestionOut": {
+        "properties": {
+          "about": {
+            "$ref": "#/components/schemas/Ambiguity"
+          },
+          "options": {
+            "description": "Suggested answers; any other text is an answer too.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "about",
+          "text",
+          "options"
+        ],
+        "title": "QuestionOut",
+        "type": "object"
+      },
       "ReadyResponse": {
         "properties": {
           "checks": {
@@ -1561,7 +1889,7 @@
       "RunErrorOut": {
         "properties": {
           "code": {
-            "description": "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost or internal.",
+            "description": "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, llm_unavailable, dependency_unavailable, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.",
             "title": "Code",
             "type": "string"
           },
@@ -1602,7 +1930,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why the run failed (failed runs only)."
+            "description": "Why the run failed, or was cancelled without a cancel request; otherwise null."
           },
           "finished_at": {
             "anyOf": [
@@ -1663,6 +1991,11 @@
             "description": "The current plan's steps; null until the run is planned. GET /runs/{id}/plan has the full plan and earlier versions.",
             "title": "Plan"
           },
+          "plan_approval": {
+            "description": "Whether you asked to approve its plans.",
+            "title": "Plan Approval",
+            "type": "boolean"
+          },
           "plan_version": {
             "description": "1 for the first plan, +1 per re-plan; 0 before planning.",
             "title": "Plan Version",
@@ -1685,6 +2018,19 @@
           },
           "usage": {
             "$ref": "#/components/schemas/RunUsageOut"
+          },
+          "wait_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "While it waits for you: when it is cancelled if you don't reply.",
+            "title": "Wait Expires At"
           }
         },
         "required": [
@@ -1700,7 +2046,9 @@
           "usage",
           "plan",
           "plan_version",
-          "limitation"
+          "limitation",
+          "plan_approval",
+          "wait_expires_at"
         ],
         "title": "RunListItem",
         "type": "object"
@@ -1722,7 +2070,7 @@
         "type": "object"
       },
       "RunResponse": {
-        "description": "A run's state. Poll it (or its events) until ``status`` is completed,\nfailed or cancelled.",
+        "description": "A run's state. Poll it (or its events) until ``status`` is completed,\nfailed or cancelled. In needs_input and awaiting_approval it waits for\nyou: ``GET /runs/{id}/oversight`` says for what.",
         "properties": {
           "as_of": {
             "format": "date",
@@ -1747,7 +2095,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why the run failed (failed runs only)."
+            "description": "Why the run failed, or was cancelled without a cancel request; otherwise null."
           },
           "finished_at": {
             "anyOf": [
@@ -1796,6 +2144,11 @@
             "description": "The current plan's steps; null until the run is planned. GET /runs/{id}/plan has the full plan and earlier versions.",
             "title": "Plan"
           },
+          "plan_approval": {
+            "description": "Whether you asked to approve its plans.",
+            "title": "Plan Approval",
+            "type": "boolean"
+          },
           "plan_version": {
             "description": "1 for the first plan, +1 per re-plan; 0 before planning.",
             "title": "Plan Version",
@@ -1818,6 +2171,19 @@
           },
           "usage": {
             "$ref": "#/components/schemas/RunUsageOut"
+          },
+          "wait_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "While it waits for you: when it is cancelled if you don't reply.",
+            "title": "Wait Expires At"
           }
         },
         "required": [
@@ -1833,7 +2199,9 @@
           "usage",
           "plan",
           "plan_version",
-          "limitation"
+          "limitation",
+          "plan_approval",
+          "wait_expires_at"
         ],
         "title": "RunResponse",
         "type": "object"
@@ -1842,6 +2210,8 @@
         "enum": [
           "queued",
           "planning",
+          "needs_input",
+          "awaiting_approval",
           "executing",
           "replanning",
           "analysing",
@@ -1858,6 +2228,26 @@
           "ask_data_calls": {
             "title": "Ask Data Calls",
             "type": "integer"
+          },
+          "by_task": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TaskUsageOut"
+            },
+            "description": "The tokens by what they were for: plan, sql or narrate. Empty for runs from before this was recorded.",
+            "title": "By Task",
+            "type": "object"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "From the server's price list, at the time; null when a model the run used has no price in it.",
+            "title": "Estimated Cost Usd"
           },
           "input_tokens": {
             "title": "Input Tokens",
@@ -1876,7 +2266,9 @@
           "input_tokens",
           "output_tokens",
           "ask_data_calls",
-          "steps_completed"
+          "steps_completed",
+          "by_task",
+          "estimated_cost_usd"
         ],
         "title": "RunUsageOut",
         "type": "object"
@@ -2178,10 +2570,40 @@
         "title": "TableColumn",
         "type": "object"
       },
+      "TaskUsageOut": {
+        "properties": {
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "estimated_cost_usd"
+        ],
+        "title": "TaskUsageOut",
+        "type": "object"
+      },
       "ValidationErrorResponse": {
         "properties": {
           "code": {
-            "description": "Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found.",
+            "description": "Stable error code, e.g. unauthorized, rate_limited, budget_exceeded, invalid_request, unsafe_sql, query_failed, query_too_expensive, invalid_cursor, llm_unavailable, dependency_unavailable, query_timeout, request_too_large, run_not_found, run_not_cancellable, too_many_active_runs, idempotency_conflict, evidence_not_found, report_not_found, approval_not_found, run_not_waiting, invalid_answers.",
             "title": "Code",
             "type": "string"
           },
@@ -2628,7 +3050,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -2638,7 +3060,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -2658,7 +3080,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -2765,7 +3187,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -2775,7 +3197,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -2795,7 +3217,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -2830,6 +3252,106 @@
       }
     },
     "/api/v1/runs/{run_id}": {
+      "delete": {
+        "description": "Deletes a finished run and everything it stored: plans, query results,\nfigures, report. 409 while it is unfinished. Can't be undone.",
+        "operationId": "delete_run_api_v1_runs__run_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or unknown API key (unauthorized)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large (request_too_large)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Postgres or Redis is unavailable (dependency_unavailable)."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete Run",
+        "tags": [
+          "runs"
+        ]
+      },
       "get": {
         "operationId": "get_run_api_v1_runs__run_id__get",
         "parameters": [
@@ -2873,7 +3395,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -2883,7 +3405,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -2903,7 +3425,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -2937,9 +3459,138 @@
         ]
       }
     },
+    "/api/v1/runs/{run_id}/approvals/{approval_id}": {
+      "post": {
+        "description": "Approves the plan a run in awaiting_approval waits with, and runs it\nexactly as shown, or rejects it, which cancels the run. Final either\nway: 409 once it is decided, expired or cancelled.",
+        "operationId": "decide_api_v1_runs__run_id__approvals__approval_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or unknown API key (unauthorized)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large (request_too_large)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Postgres or Redis is unavailable (dependency_unavailable)."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Decide",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
     "/api/v1/runs/{run_id}/cancel": {
       "post": {
-        "description": "A queued run is cancelled at once; a running one stops before its next\nstep or LLM call. 409 when the run has already finished.",
+        "description": "A queued or waiting run is cancelled at once; a running one stops before its next\nstep or LLM call. 409 when the run has already finished.",
         "operationId": "cancel_run_api_v1_runs__run_id__cancel_post",
         "parameters": [
           {
@@ -2982,7 +3633,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -2992,7 +3643,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3012,7 +3663,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3114,7 +3765,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3124,7 +3775,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3144,7 +3795,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3223,7 +3874,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3233,7 +3884,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3253,7 +3904,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3342,7 +3993,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3352,7 +4003,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3372,7 +4023,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3451,7 +4102,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3461,7 +4112,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3481,7 +4132,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3510,6 +4161,125 @@
           }
         ],
         "summary": "List Findings",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/input": {
+      "post": {
+        "description": "Answers a run in needs_input, which then plans with the answers. 409\nwhen it isn't waiting for them any more.",
+        "operationId": "answer_questions_api_v1_runs__run_id__input_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or unknown API key (unauthorized)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large (request_too_large)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Postgres or Redis is unavailable (dependency_unavailable)."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Answer Questions",
         "tags": [
           "runs"
         ]
@@ -3560,7 +4330,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3570,7 +4340,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3590,7 +4360,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3619,6 +4389,115 @@
           }
         ],
         "summary": "List Metrics",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/oversight": {
+      "get": {
+        "description": "The questions and plans the run put to you, and your replies.",
+        "operationId": "get_oversight_api_v1_runs__run_id__oversight_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OversightResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or unknown API key (unauthorized)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large (request_too_large)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Postgres or Redis is unavailable (dependency_unavailable)."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Oversight",
         "tags": [
           "runs"
         ]
@@ -3669,7 +4548,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3679,7 +4558,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3699,7 +4578,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3798,7 +4677,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3808,7 +4687,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3828,7 +4707,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -3924,7 +4803,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -3934,7 +4813,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3954,7 +4833,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {
@@ -4033,7 +4912,7 @@
                 }
               }
             },
-            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found) or report (report_not_found) in it."
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
           },
           "409": {
             "content": {
@@ -4043,7 +4922,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4063,7 +4942,7 @@
                 }
               }
             },
-            "description": "Invalid request (invalid_request, with `errors`), or an Idempotency-Key reused for a different request (idempotency_conflict)."
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
           },
           "429": {
             "content": {

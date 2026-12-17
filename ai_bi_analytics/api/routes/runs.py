@@ -1,10 +1,11 @@
 """
-Analysis runs (agent backlog RUN-7, RUN-9, VAL-1, RPT-6). Mounted under
-/api/v1 only when AGENT_ENABLED.
+Analysis runs (agent backlog RUN-7, RUN-9, VAL-1, RPT-6, HITL-1, HITL-2).
+Mounted under /api/v1 only when AGENT_ENABLED.
 
-Submitting, cancelling and generating a report count against the client's
-rate limit. Reading a run doesn't: clients poll, and a poll is a single
-indexed read. Every read is scoped to the calling client; another client's run is 404.
+Submitting, cancelling, deleting, answering, deciding and generating a
+report count against the client's rate limit. Reading a run doesn't: clients poll, and
+a poll is a single indexed read. Every read is scoped to the calling
+client; another client's run is 404.
 """
 
 import uuid
@@ -20,9 +21,13 @@ from ai_bi_analytics.agent.report.phrases import plain, statement
 from ai_bi_analytics.agent.report.render import render_html, render_markdown
 from ai_bi_analytics.agent.service import (
     AgentServices,
+    answer_run,
+    decide_approval,
     generate_report,
     submit_run,
 )
+from ai_bi_analytics.agent.service import cancel_run as cancel
+from ai_bi_analytics.agent.service import delete_run as delete
 from ai_bi_analytics.api.deps import (
     get_agent,
     get_app_settings,
@@ -35,6 +40,10 @@ from ai_bi_analytics.core.security import Principal
 from ai_bi_analytics.schemas.errors import RUN_ERROR_RESPONSES
 from ai_bi_analytics.schemas.runs import (
     AnalysisRequest,
+    AnswersRequest,
+    ApprovalOut,
+    ClarificationOut,
+    DecisionRequest,
     EventListResponse,
     EventOut,
     EvidenceDetail,
@@ -44,6 +53,7 @@ from ai_bi_analytics.schemas.runs import (
     FindingOut,
     MetricListResponse,
     MetricOut,
+    OversightResponse,
     PlanHistoryResponse,
     PlanOut,
     RunListItem,
@@ -102,6 +112,7 @@ def create_run(
         client_id=principal.client_id,
         objective=payload.objective,
         as_of=payload.as_of or datetime.now(UTC).date(),
+        plan_approval=payload.plan_approval,
         idempotency_key=idempotency_key,
     )
     response.headers["Location"] = f"/api/v1/runs/{run.id}"
@@ -308,6 +319,77 @@ def get_events(
     )
 
 
+@router.get("/runs/{run_id}/oversight", response_model=OversightResponse)
+def get_oversight(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(verify_api_key),
+    agent: AgentServices = Depends(get_agent),
+) -> OversightResponse:
+    """The questions and plans the run put to you, and your replies."""
+    asked = agent.store.get_clarification(principal.client_id, str(run_id))
+    approvals = agent.store.list_approvals(principal.client_id, str(run_id))
+    return OversightResponse(
+        clarification=ClarificationOut.from_clarification(asked) if asked else None,
+        approvals=[ApprovalOut.from_approval(a) for a in approvals],
+    )
+
+
+@router.post("/runs/{run_id}/input", status_code=202, response_model=RunResponse)
+def answer_questions(
+    run_id: uuid.UUID,
+    payload: AnswersRequest,
+    background: BackgroundTasks,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+    cfg: Settings = Depends(get_app_settings),
+) -> RunResponse:
+    """
+    Answers a run in needs_input, which then plans with the answers. 409
+    when it isn't waiting for them any more.
+    """
+    run = answer_run(
+        agent,
+        client_id=principal.client_id,
+        run_id=str(run_id),
+        answers=payload.answers,
+    )
+    if cfg.agent_execution == "inline":
+        background.add_task(agent.worker.run_inline, run.id)
+    return RunResponse.from_run(run)
+
+
+@router.post(
+    "/runs/{run_id}/approvals/{approval_id}",
+    status_code=202,
+    response_model=RunResponse,
+)
+def decide(
+    run_id: uuid.UUID,
+    approval_id: uuid.UUID,
+    payload: DecisionRequest,
+    background: BackgroundTasks,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+    cfg: Settings = Depends(get_app_settings),
+) -> RunResponse:
+    """
+    Approves the plan a run in awaiting_approval waits with, and runs it
+    exactly as shown, or rejects it, which cancels the run. Final either
+    way: 409 once it is decided, expired or cancelled.
+    """
+    run, _ = decide_approval(
+        agent,
+        client_id=principal.client_id,
+        run_id=str(run_id),
+        approval_id=str(approval_id),
+        approve=payload.decision == "approve",
+        comment=payload.comment,
+    )
+    if cfg.agent_execution == "inline" and not run.is_terminal:
+        background.add_task(agent.worker.run_inline, run.id)
+    return RunResponse.from_run(run)
+
+
 @router.post("/runs/{run_id}/cancel", status_code=202, response_model=RunResponse)
 def cancel_run(
     run_id: uuid.UUID,
@@ -315,8 +397,21 @@ def cancel_run(
     agent: AgentServices = Depends(get_agent),
 ) -> RunResponse:
     """
-    A queued run is cancelled at once; a running one stops before its next
+    A queued or waiting run is cancelled at once; a running one stops before its next
     step or LLM call. 409 when the run has already finished.
     """
-    run = agent.store.request_cancel(principal.client_id, str(run_id))
+    run = cancel(agent, client_id=principal.client_id, run_id=str(run_id))
     return RunResponse.from_run(run)
+
+
+@router.delete("/runs/{run_id}", status_code=204)
+def delete_run(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+) -> None:
+    """
+    Deletes a finished run and everything it stored: plans, query results,
+    figures, report. 409 while it is unfinished. Can't be undone.
+    """
+    delete(agent, client_id=principal.client_id, run_id=str(run_id))

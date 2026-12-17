@@ -2,7 +2,9 @@
 Analysis-run storage on a real PostgreSQL (agent backlog RUN-2, RUN-3,
 RUN-5, EVD-1): the migrations, the agent role's privileges in both
 directions (invariant I-4), SKIP LOCKED claiming, insert-only plans,
-evidence, metrics, findings and reports, and the audit log's run columns.
+evidence, metrics, findings and reports, replies that can't be rewritten,
+two decisions at once, deleting whole runs, a killed worker, and the audit
+log's run columns.
 
 Skipped unless these are set (CI sets them), e.g. against compose:
 
@@ -16,16 +18,29 @@ owner_role set to the owner above); the tests run the migrations.
 """
 
 import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from threading import Barrier
 
 import pytest
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import RunStatus, StepStatus, single_question_plan
+from ai_bi_analytics.agent.models import (
+    Ambiguity,
+    ApprovalKind,
+    Question,
+    RunStatus,
+    StepStatus,
+    single_question_plan,
+)
 from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.service import assert_agent_role_is_safe
 from ai_bi_analytics.agent.store import Analysis, NewRun, RunStore, agent_tables
+from ai_bi_analytics.core.errors import RunNotFinishedError, RunNotWaitingError
 from ai_bi_analytics.core.request_context import bind_run
 from ai_bi_analytics.db.session import UnsafeDatabaseRoleError
 from ai_bi_analytics.services.audit import AuditLog, audited
@@ -34,6 +49,7 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
+from tests.integration import crash_worker
 from tests.metric_helpers import make_settings
 from tests.test_agent_store import make_report
 
@@ -65,7 +81,8 @@ def store(owner):
     with owner.begin() as conn:
         conn.execute(
             text(
-                f"TRUNCATE {SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
+                f"TRUNCATE {SCHEMA}.approvals, {SCHEMA}.clarifications, "
+                f"{SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
                 f"{SCHEMA}.evidence, {SCHEMA}.plans, "
                 f"{SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs"
             )
@@ -99,7 +116,7 @@ def test_migrations_match_the_store_tables(owner):
         diff = compare_metadata(context, agent_tables(SCHEMA).metadata)
 
     assert diff == []
-    assert migrate.current(owner, SCHEMA) == "0004_reports"
+    assert migrate.current(owner, SCHEMA) == "0006_operations"
 
 
 def test_agent_role_holds_run_state_only(owner):
@@ -272,6 +289,227 @@ def test_what_a_run_found_is_insert_only_for_the_agent_role(store):
                 conn.execute(text(statement))
 
 
+def waiting_for_approval(store):
+    run = store.claim("w1", run_id=queue(store).id)
+    run = store.transition(run, RunStatus.PLANNING, "w1")
+    run = store.save_plan(run, single_question_plan("Revenue?"), "w1")
+    run = store.request_approval(
+        run,
+        "w1",
+        kind=ApprovalKind.PLAN,
+        reason="Asked for.",
+        estimated_tokens=3000,
+        ttl=timedelta(hours=1),
+    )
+    (approval,) = store.list_approvals("acme", run.id)
+    return run, approval
+
+
+def test_questions_and_answers_as_the_agent_role(store):
+    run = store.claim("w1", run_id=queue(store).id)
+    run = store.transition(run, RunStatus.PLANNING, "w1")
+    question = Question(Ambiguity.METRIC, "By what?", ("Sales", "Orders"))
+    run = store.ask(run, "w1", [question], ttl=timedelta(hours=1))
+    assert store.claim("w2") is None
+    assert store.get_clarification("acme", run.id).answers is None
+
+    run = store.answer("acme", run.id, ["Sales"], by="acme")
+
+    assert run.status is RunStatus.PLANNING
+    assert store.get_clarification("acme", run.id).answers == ("Sales",)
+    assert store.claim("w2").id == run.id
+
+
+def test_a_settled_reply_cannot_be_rewritten(store):
+    run, approval = waiting_for_approval(store)
+    store.decide("acme", run.id, approval.id, approve=False, by="acme")
+
+    for statement in (
+        f"UPDATE {SCHEMA}.approvals SET decision = 'approved'",
+        f"DELETE FROM {SCHEMA}.approvals",
+    ):
+        with (
+            pytest.raises(DBAPIError, match="insert-only|permission denied"),
+            store.engine.begin() as conn,
+        ):
+            conn.execute(text(statement))
+
+
+def test_of_two_decisions_at_once_one_counts(store):
+    for _ in range(5):
+        run, approval = waiting_for_approval(store)
+        start = Barrier(2)
+
+        def decide(approve, run=run, approval=approval, start=start):
+            start.wait()
+            try:
+                store.decide("acme", run.id, approval.id, approve=approve, by="acme")
+            except RunNotWaitingError:
+                return None
+            return approve
+
+        with ThreadPoolExecutor(2) as pool:
+            won = [d for d in pool.map(decide, (True, False)) if d is not None]
+
+        assert len(won) == 1
+        (approval,) = store.list_approvals("acme", run.id)
+        assert approval.decision == ("approved" if won[0] else "rejected")
+        status = RunStatus.EXECUTING if won[0] else RunStatus.CANCELLED
+        assert store.reload(run).status is status
+        with store.engine.begin() as conn:  # the next one reuses the key
+            conn.execute(text(f"UPDATE {SCHEMA}.runs SET idempotency_key = NULL"))
+
+
+def test_expired_waits_are_cancelled(store):
+    run, _ = waiting_for_approval(store)
+    late = store.clock() + timedelta(hours=2)
+    store.clock = lambda: late
+
+    ((expired, kind),) = store.expire_waits()
+
+    assert (expired.id, kind) == (run.id, ApprovalKind.PLAN)
+    assert expired.error_code == "approval_expired"
+    assert store.expire_waits() == []
+
+
+# ---------------------------------------------------------------------------
+# Deleting (RELY-4), claiming and crashing (RELY-2)
+# ---------------------------------------------------------------------------
+
+CHILDREN = (
+    "steps run_events plans evidence metrics findings reports clarifications approvals"
+).split()
+
+
+def counts(owner, run_id):
+    with owner.connect() as conn:
+        return {
+            table: conn.execute(
+                text(f"SELECT count(*) FROM {SCHEMA}.{table} WHERE run_id = :id"),
+                {"id": run_id},
+            ).scalar_one()
+            for table in CHILDREN
+        }
+
+
+def test_the_agent_role_deletes_finished_runs_whole(store, owner):
+    waiting, _ = waiting_for_approval(store)
+    with pytest.raises(RunNotFinishedError):
+        store.delete_run("acme", waiting.id)
+    with (
+        pytest.raises(DBAPIError, match="is unfinished"),
+        store.engine.begin() as conn,
+    ):
+        conn.execute(text(f"DELETE FROM {SCHEMA}.runs"))
+    run = store.request_cancel("acme", waiting.id)
+    before = counts(owner, run.id)
+    assert before["plans"] == before["approvals"] == 1 and before["run_events"]
+
+    # Nothing can be taken out of a run, by the role or by the owner.
+    for table in CHILDREN:
+        with pytest.raises(ProgrammingError), store.engine.begin() as conn:
+            conn.execute(text(f"DELETE FROM {SCHEMA}.{table}"))
+    for table in ("plans", "approvals"):
+        with pytest.raises(DBAPIError, match="insert-only"), owner.begin() as conn:
+            conn.execute(text(f"DELETE FROM {SCHEMA}.{table}"))
+    assert counts(owner, run.id) == before
+
+    store.delete_run("acme", run.id)
+
+    assert set(counts(owner, run.id).values()) == {0}
+
+
+def test_old_runs_are_purged_as_the_agent_role(store, owner):
+    old, recent = queue(store, "acme"), queue(store, "globex")
+    for run in (old, recent):
+        store.request_cancel(run.client_id, run.id)
+    with owner.begin() as conn:
+        conn.execute(
+            text(
+                f"UPDATE {SCHEMA}.runs SET finished_at = now() - interval '9 days' "
+                "WHERE id = :id"
+            ),
+            {"id": old.id},
+        )
+
+    assert store.purge_finished(store.clock() - timedelta(days=8)) == 1
+
+    assert store.list_runs("acme") == []
+    assert [r.id for r in store.list_runs("globex")] == [recent.id]
+
+
+def test_one_of_two_workers_claims_a_run(store):
+    for attempt in range(20):
+        run = queue(store, f"client-{attempt}")
+        start = Barrier(2)
+
+        def claim(owner_id, run=run, start=start):
+            start.wait()
+            return store.claim(owner_id, run_id=run.id)
+
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(claim, ("worker-a", "worker-b")))
+
+        (won,) = [c for c in claims if c is not None]
+        held = store.get_run(run.client_id, run.id)
+        assert held.lease_owner == won.lease_owner and held.lease_expiries == 0
+
+
+def test_a_killed_worker_loses_no_completed_step(store, owner):
+    """
+    A real worker process, killed with SIGKILL in the middle of its second
+    step: another one takes the run over once the lease has run out.
+    """
+    with owner.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS public.crash_probe"))
+        conn.execute(text("CREATE TABLE public.crash_probe (region text, n int)"))
+        conn.execute(text("INSERT INTO public.crash_probe VALUES ('north', 1)"))
+    run = queue(store)
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "tests.integration.crash_worker"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        lines = iter(worker.stdout.readline, "")  # type: ignore[union-attr]
+        assert any(line.strip() == crash_worker.HANGING for line in lines)
+    finally:
+        worker.kill()
+        worker.wait()
+        worker.stdout.close()  # type: ignore[union-attr]
+
+    first, second = store.list_steps("acme", run.id)
+    assert (first.status, second.status) == (StepStatus.COMPLETED, StepStatus.RUNNING)
+    (evidence,) = store.list_evidence("acme", run.id)
+
+    provider = crash_worker.Provider()
+    agent, resources = crash_worker.build(provider)
+    try:
+        assert agent.store.claim("too-early", run_id=run.id) is None
+        deadline = time.monotonic() + 10
+        while not agent.worker.run_once():
+            assert time.monotonic() < deadline, "the lease never ran out"
+            time.sleep(0.1)
+    finally:
+        resources.close()
+
+    finished = store.get_run("acme", run.id)
+    assert (finished.status, finished.lease_expiries) == (RunStatus.COMPLETED, 1)
+    assert provider.asked == [crash_worker.SECOND]
+    again, resumed = store.list_steps("acme", run.id)
+    assert again == first
+    assert resumed.status is StepStatus.COMPLETED
+    kept = store.list_evidence("acme", run.id)
+    assert [e.step_id for e in kept] == ["s1", "s2"] and kept[0] == evidence
+    with owner.connect() as conn:
+        audited_steps = conn.execute(
+            text("SELECT step_id FROM audit.query_log WHERE run_id = :id ORDER BY 1"),
+            {"id": run.id},
+        ).scalars()
+        # The query the first worker was waiting for never reached the log.
+        assert list(audited_steps) == ["s1", "s2"]
+
+
 def test_migrations_round_trip(owner):
     schema = "agent_migration_check"
     with owner.begin() as conn:
@@ -290,7 +528,15 @@ def test_migrations_round_trip(owner):
                     "now(), now())"
                 )
             )
+            # A role set up before migration 0006, with no DELETE yet.
+            conn.execute(text(f"GRANT INSERT ON {schema}.runs TO ai_bi_agent"))
         migrate.upgrade(owner, schema)
+        may_delete = text("SELECT has_table_privilege('ai_bi_agent', :table, 'DELETE')")
+        with owner.connect() as conn:
+            assert conn.execute(may_delete, {"table": f"{schema}.runs"}).scalar_one()
+            assert not conn.execute(
+                may_delete, {"table": f"{schema}.plans"}
+            ).scalar_one()
         with owner.connect() as conn:
             version = conn.execute(
                 text(f"SELECT plan_version FROM {schema}.runs")
@@ -302,6 +548,10 @@ def test_migrations_round_trip(owner):
 
         migrate.downgrade(owner, schema, "0001_runs")
         assert migrate.current(owner, schema) == "0001_runs"
+        with owner.connect() as conn:
+            assert not conn.execute(
+                may_delete, {"table": f"{schema}.runs"}
+            ).scalar_one()
         migrate.downgrade(owner, schema, "base")
     finally:
         with owner.begin() as conn:

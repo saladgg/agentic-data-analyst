@@ -74,6 +74,8 @@ describe("forward, signed in or in development", () => {
     ["GET", `runs/${RUN_ID}/report/../../x`],
     ["POST", `runs/${RUN_ID}`],
     ["GET", "runs/1"],
+    ["GET", `runs/${RUN_ID}/input`],
+    ["POST", `runs/${RUN_ID}/approvals/1`],
   ])("doesn't forward %s %s", async (method, path) => {
     const { forward } = await serverWith(OPEN);
     const request = method === "GET" ? get("x") : post("x");

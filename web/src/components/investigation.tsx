@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect } from "react";
 import { ErrorNote } from "@/components/error-note";
+import { ApprovePlan, Questions, Replies } from "@/components/oversight";
 import { ReportView } from "@/components/report";
 import { StatusText } from "@/components/status-text";
 import { api, type Run } from "@/lib/api";
@@ -37,8 +38,12 @@ export function Investigation({ id }: { id: string }) {
       <p className="text-muted">Loading the investigation…</p>
     );
   }
-  const { run, plan, steps, metrics } = live.data;
+  const { run, plan, steps, metrics, oversight } = live.data;
   const done = finished(run.status);
+  const asked = run.status === "needs_input" && oversight.clarification;
+  const undecided =
+    run.status === "awaiting_approval" &&
+    oversight.approvals.find((approval) => !approval.decision);
   return (
     <article className="space-y-8">
       <header className="max-w-3xl space-y-2">
@@ -65,7 +70,10 @@ export function Investigation({ id }: { id: string }) {
           These are early figures. They are checked before the report is written.
         </p>
       )}
-      {!done && !run.cancel_requested && <Cancel id={id} />}
+      {asked && <Questions id={id} asked={asked} />}
+      {undecided && <ApprovePlan key={undecided.id} id={id} approval={undecided} />}
+      {/* Rejecting the plan is how to stop a run that waits with one. */}
+      {!done && !run.cancel_requested && !undecided && <Cancel id={id} />}
       {run.status === "completed" && <ReportView runId={id} />}
       {/* A report has its own account of the method. */}
       {done && run.status !== "completed" && plan && (
@@ -74,12 +82,17 @@ export function Investigation({ id }: { id: string }) {
           <Steps {...{ plan, steps, metrics }} />
         </details>
       )}
+      {done && <Replies {...oversight} />}
     </article>
   );
 }
 
 function StartAgain({ run }: { run: Run }) {
-  const query = { objective: run.objective, as_of: run.as_of };
+  const query = {
+    objective: run.objective,
+    as_of: run.as_of,
+    ...(run.plan_approval && { approve: "plan" }),
+  };
   return (
     <Link className="button" href={{ pathname: "/investigations", query }}>
       Change it and try again

@@ -23,6 +23,7 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
             "assumptions": extra.get("assumptions", []),
             "limitation": limitation,
             "period": extra.get("period", {"from": None, "to": None}),
+            "questions": extra.get("questions", []),
             "steps": [
                 {
                     "id": step.get("id", f"s{i}"),
@@ -196,4 +197,6 @@ def fake_openai_provider(
 
     monkeypatch.setattr(llm_client, "OpenAI", FakeOpenAI)
     monkeypatch.setattr(settings, "openai_api_key", SecretStr("sk-test"))
-    return llm_client.OpenAIProvider(settings)
+    provider = llm_client.OpenAIProvider(settings)
+    provider._sleep = lambda _seconds: None
+    return provider
