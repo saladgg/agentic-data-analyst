@@ -1,6 +1,41 @@
 # CHANGELOG
 
 
+## v1.9.0 (2026-12-17)
+
+### Features
+
+- **agent**: Human oversight and operational maturity (agentic data analyst phases 5–6)
+  ([#26](https://github.com/saladgg/ai-bi-analytics/pull/26),
+  [`87caca5`](https://github.com/saladgg/ai-bi-analytics/commit/87caca51521498fd594983d45f220c764cdc6257))
+
+* feat(agent): clarification and approvals (agentic data analyst phase 5)
+
+An analysis run can stop and wait for a person, in two places.
+
+- Questions (HITL-1): when an objective has no clear metric, period or segment, the planner may ask
+  up to 2 questions before anything runs, each with suggested answers. - Approvals (HITL-2): a plan
+  waits if the request asked for it, if its estimated tokens are over
+  AGENT_APPROVAL_TOKEN_THRESHOLD, or if it replaces an approved plan. The runner checks that it runs
+  exactly the plan that was approved. - A waiting run holds no worker, and is cancelled after
+  AGENT_INPUT_TTL_SECONDS. - API: GET /runs/{id}/oversight, POST /runs/{id}/input and POST
+  /runs/{id}/approvals/{aid}. - Web app: forms for both, and a record of what was asked and decided.
+  - Migration 0005 adds clarifications and approvals.
+
+* feat(agent): resilience, retention and run observability (agentic data analyst phase 6)
+
+- Retries (RELY-1): runs wait and try again when the model or a database is unavailable, within
+  their deadline. A spent OpenAI quota fails at once, for /query too. - Crash tests (RELY-2): a
+  worker killed mid-step loses no completed step, and only one of two workers claims a run. - Stuck
+  runs (RELY-3): a gauge and example alert rules. - Deletion (RELY-4): DELETE /runs/{id}, and
+  AGENT_RUN_RETENTION_DAYS for the worker to purge old runs (off by default). Migration 0006 lets
+  the agent role delete finished runs, whole, and nothing else. - Cost (RELY-5): tokens by task and
+  an estimated cost from LLM_PRICES, and a Grafana dashboard. Failed statements no longer log their
+  parameters, which held objectives. - Load and security (RELY-6): make load-test, a
+  prompt-injection corpus and a threat model. - Nightly evaluation (EVAL-4): rates, a comparison
+  with the single-question pipeline, and limits that fail the run.
+
+
 ## v1.8.0 (2026-12-16)
 
 ### Features
