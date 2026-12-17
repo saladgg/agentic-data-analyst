@@ -7,6 +7,7 @@ its own.
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING, Any
@@ -16,12 +17,14 @@ from sqlalchemy import Engine, bindparam, create_engine, text
 from sqlalchemy.engine import make_url
 
 from ai_bi_analytics.agent.migrate import schema_for
-from ai_bi_analytics.agent.models import Run
+from ai_bi_analytics.agent.models import Approval, Run
+from ai_bi_analytics.agent.oversight import expire_waits
 from ai_bi_analytics.agent.report.build import for_profile
 from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.agent.runner import RunnerDeps, RunRunner, pipeline_builder
 from ai_bi_analytics.agent.store import NewRun, RunStore
 from ai_bi_analytics.agent.worker import Worker, worker_owner
+from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import ReportNotFoundError
 from ai_bi_analytics.db.session import (
@@ -89,10 +92,13 @@ def build_agent_services(cfg: Settings, resources: "Resources") -> AgentServices
     return AgentServices(engine, store, runner, worker)
 
 
-def request_hash(objective: str, as_of: date) -> str:
+def request_hash(objective: str, as_of: date, plan_approval: bool = False) -> str:
     """What an Idempotency-Key is bound to: a repeat must match it."""
-    body = json.dumps({"objective": objective, "as_of": as_of.isoformat()})
-    return hashlib.sha256(body.encode()).hexdigest()
+    request: dict[str, Any] = {"objective": objective, "as_of": as_of.isoformat()}
+    # Left out when false, so keys used before it existed still match.
+    if plan_approval:
+        request["plan_approval"] = True
+    return hashlib.sha256(json.dumps(request).encode()).hexdigest()
 
 
 def submit_run(
@@ -102,12 +108,16 @@ def submit_run(
     client_id: str,
     objective: str,
     as_of: date,
+    plan_approval: bool = False,
     idempotency_key: str | None = None,
 ) -> tuple[Run, bool]:
     """
     Queues a run. Returns it and whether it was created (False: a repeat
     of an earlier request with the same Idempotency-Key).
     """
+    # A wait nobody can end any more doesn't hold one of the client's places,
+    # with or without a worker running.
+    expire_waits(agent.store)
     carrier: dict[str, str] = {}
     propagate.inject(carrier)
     return agent.store.create_run(
@@ -116,11 +126,57 @@ def submit_run(
             objective=objective,
             as_of=as_of,
             idempotency_key=idempotency_key,
-            request_hash=request_hash(objective, as_of),
+            request_hash=request_hash(objective, as_of, plan_approval),
             trace_context=carrier,
+            plan_approval=plan_approval,
         ),
         max_active=cfg.agent_max_active_runs_per_client,
     )
+
+
+def answer_run(
+    agent: AgentServices, *, client_id: str, run_id: str, answers: Sequence[str]
+) -> Run:
+    """
+    Answers a run's questions; a worker then plans it with the answers.
+    The client id is all an API key says about who is answering.
+
+    Raises:
+        RunNotFoundError, RunNotWaitingError, InvalidAnswersError
+    """
+    expire_waits(agent.store)
+    run = agent.store.answer(client_id, run_id, answers, by=client_id)
+    metrics.agent_oversight.add(1, {"kind": "clarification", "outcome": "answered"})
+    return run
+
+
+def decide_approval(
+    agent: AgentServices,
+    *,
+    client_id: str,
+    run_id: str,
+    approval_id: str,
+    approve: bool,
+    comment: str | None = None,
+) -> tuple[Run, Approval]:
+    """
+    Approves or rejects the plan a run is waiting with.
+
+    Raises:
+        RunNotFoundError, ApprovalNotFoundError, RunNotWaitingError
+    """
+    expire_waits(agent.store)
+    run, approval = agent.store.decide(
+        client_id, run_id, approval_id, approve=approve, by=client_id, comment=comment
+    )
+    metrics.agent_oversight.add(
+        1,
+        {
+            "kind": approval.kind.value,
+            "outcome": "approved" if approve else "rejected",
+        },
+    )
+    return run, approval
 
 
 def generate_report(

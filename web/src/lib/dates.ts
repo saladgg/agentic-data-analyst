@@ -12,6 +12,15 @@ export function dayText(iso: string): string {
   });
 }
 
+/** How long until then: "3 h 59 min"; null once it has passed. */
+export function timeLeft(iso: string, now: number): string | null {
+  const minutes = Math.ceil((Date.parse(iso) - now) / 60_000);
+  if (minutes <= 0) return null;
+  const hours = Math.floor(minutes / 60);
+  const rest = `${minutes % 60} min`;
+  return hours > 0 ? `${hours} h ${rest}` : rest;
+}
+
 export function timeText(iso: string): string {
   return `${dayText(iso)}, ${iso.slice(11, 16)} UTC`;
 }

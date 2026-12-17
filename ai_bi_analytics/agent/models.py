@@ -6,10 +6,10 @@ status moves through a fixed transition table; anything else is a bug, so
 ``check_transition`` raises rather than letting a run reach an
 inconsistent state.
 
-    queued ─► planning ─► executing ─► analysing ─► reporting ─► completed
-                              │  ▲
-                              ▼  │
-                          replanning
+    queued ─► planning ─► [awaiting_approval] ─► executing ─► analysing
+                │  ▲              ▲                │  ▲           │
+                ▼  │              │                ▼  │           ▼
+             needs_input          └──────────── replanning     reporting ─► completed
     any non-terminal ─► failed | cancelled
 
 A planner turns the objective into a ``Plan``; a failed data step can send
@@ -17,12 +17,15 @@ the run back for a bounded number of re-plans (agent backlog PLAN-4).
 Every run passes through ``analysing``, where code assembles findings from
 the computed metrics and validates them, so a run can't complete with a
 critical validation failure (invariant I-9), then through ``reporting``,
-which writes its report. ``needs_input`` and ``awaiting_approval`` are
-added with the phase that uses them; see docs/todos/02_agentic_data_analyst.md §6.2.
+which writes its report.
+
+In ``needs_input`` and ``awaiting_approval`` a run waits for a person
+(agent backlog HITL-1, HITL-2). No worker holds it, and only an answer, a
+decision, a cancellation or the wait's expiry moves it on.
 """
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -31,6 +34,8 @@ from typing import Any
 class RunStatus(StrEnum):
     QUEUED = "queued"
     PLANNING = "planning"
+    NEEDS_INPUT = "needs_input"
+    AWAITING_APPROVAL = "awaiting_approval"
     EXECUTING = "executing"
     REPLANNING = "replanning"
     ANALYSING = "analysing"
@@ -42,12 +47,26 @@ class RunStatus(StrEnum):
 
 TERMINAL = frozenset({RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED})
 ACTIVE = frozenset(RunStatus) - TERMINAL
+# Waiting for a person; a worker never claims these.
+WAITING = frozenset({RunStatus.NEEDS_INPUT, RunStatus.AWAITING_APPROVAL})
 
 TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.QUEUED: frozenset(
         {RunStatus.PLANNING, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.PLANNING: frozenset(
+        {
+            RunStatus.NEEDS_INPUT,
+            RunStatus.AWAITING_APPROVAL,
+            RunStatus.EXECUTING,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
+    ),
+    RunStatus.NEEDS_INPUT: frozenset(
+        {RunStatus.PLANNING, RunStatus.FAILED, RunStatus.CANCELLED}
+    ),
+    RunStatus.AWAITING_APPROVAL: frozenset(
         {RunStatus.EXECUTING, RunStatus.FAILED, RunStatus.CANCELLED}
     ),
     RunStatus.EXECUTING: frozenset(
@@ -59,7 +78,12 @@ TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
         }
     ),
     RunStatus.REPLANNING: frozenset(
-        {RunStatus.EXECUTING, RunStatus.FAILED, RunStatus.CANCELLED}
+        {
+            RunStatus.AWAITING_APPROVAL,
+            RunStatus.EXECUTING,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
     ),
     RunStatus.ANALYSING: frozenset(
         {RunStatus.REPORTING, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -89,7 +113,10 @@ class StepStatus(StrEnum):
 
 
 class RunErrorCode(StrEnum):
-    """Why a run failed (``Run.error_code``); stable, client-visible."""
+    """
+    Why a run failed, or was cancelled other than by a cancel request
+    (``Run.error_code``); stable, client-visible.
+    """
 
     BUDGET_EXHAUSTED = "budget_exhausted"
     DEADLINE_EXCEEDED = "deadline_exceeded"
@@ -98,6 +125,12 @@ class RunErrorCode(StrEnum):
     VALIDATION_FAILED = "validation_failed"
     WORKER_LOST = "worker_lost"
     INTERNAL = "internal"
+    # The plan about to run isn't the one that was approved.
+    NOT_APPROVED = "not_approved"
+    # These end in CANCELLED.
+    INPUT_EXPIRED = "input_expired"
+    APPROVAL_EXPIRED = "approval_expired"
+    APPROVAL_REJECTED = "approval_rejected"
 
 
 # RunStoppedError code for a cancellation (it ends in CANCELLED, not FAILED).
@@ -147,6 +180,47 @@ class PlanPeriod:
         return {"from": self.start.isoformat(), "to": self.end.isoformat()}
 
 
+class Ambiguity(StrEnum):
+    """What a clarifying question may be about."""
+
+    METRIC = "metric"
+    PERIOD = "period"
+    SEGMENT = "segment"
+
+
+@dataclass(frozen=True)
+class Question:
+    """Something the planner needs to know before it can plan (HITL-1)."""
+
+    about: Ambiguity
+    text: str
+    options: tuple[str, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "about": self.about.value,
+            "text": self.text,
+            "options": list(self.options),
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "Question":
+        return cls(Ambiguity(data["about"]), data["text"], tuple(data["options"]))
+
+
+@dataclass(frozen=True)
+class Clarification:
+    """What a run asked, and what it was told (one per run)."""
+
+    questions: tuple[Question, ...]
+    asked_at: datetime
+    expires_at: datetime
+    # One per question, in order.
+    answers: tuple[str, ...] | None = None
+    answered_at: datetime | None = None
+    answered_by: str | None = None
+
+
 @dataclass(frozen=True)
 class Plan:
     steps: tuple[PlanStep, ...]
@@ -157,6 +231,9 @@ class Plan:
     limitation: str | None = None
     # None when the objective isn't about a period.
     period: PlanPeriod | None = None
+    # Asked instead of planning. Stored as the run's Clarification, never
+    # as a plan.
+    questions: tuple[Question, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -213,6 +290,45 @@ class PlanVersion:
     reason: str | None = None
 
 
+class ApprovalKind(StrEnum):
+    # The request asked to see the plan first.
+    PLAN = "plan"
+    # The estimated tokens are over AGENT_APPROVAL_TOKEN_THRESHOLD.
+    SPEND = "spend"
+
+
+class Decision(StrEnum):
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    # Nobody decided in time, or the run was cancelled first.
+    EXPIRED = "expired"
+    WITHDRAWN = "withdrawn"
+
+
+@dataclass(frozen=True)
+class Approval:
+    """
+    One plan put to a person before it runs (agent backlog HITL-2), as it
+    was shown to them. ``decision`` is None while it waits.
+    """
+
+    id: str
+    run_id: str
+    client_id: str
+    kind: ApprovalKind
+    reason: str
+    plan_version: int
+    plan: Plan
+    # What the run will have spent once the plan has run, by estimate.
+    estimated_tokens: int
+    created_at: datetime
+    expires_at: datetime
+    decision: Decision | None = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    comment: str | None = None
+
+
 @dataclass(frozen=True)
 class Run:
     id: str
@@ -234,6 +350,20 @@ class Run:
     lease_expires_at: datetime | None = None
     lease_expiries: int = 0
     trace_context: dict[str, str] = field(default_factory=dict)
+    # The client asked to approve every plan before it runs.
+    plan_approval: bool = False
+    # While it waits for a person: since when, and until when at most.
+    waiting_since: datetime | None = None
+    wait_expires_at: datetime | None = None
+    # Time spent in earlier waits; it doesn't count against the deadline.
+    waited_seconds: int = 0
+
+    @property
+    def clock_started_at(self) -> datetime | None:
+        """``started_at`` moved past the time spent waiting for a person."""
+        if self.started_at is None:
+            return None
+        return self.started_at + timedelta(seconds=self.waited_seconds)
 
     @property
     def is_terminal(self) -> bool:

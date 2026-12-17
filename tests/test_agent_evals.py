@@ -350,6 +350,10 @@ def test_the_milestone_case_scores_the_planted_decline():
         "revenue_share_by_segment",
         "total_with_a_missing_month",
         "follow_up_for_a_missing_period",
+        # Runs that wait for a person first.
+        "ambiguous_objective_asks",
+        "approved_plan_runs",
+        "costly_plan_waits_for_approval",
         # The same runs with a narrator that misbehaves.
         *(id_ for id_ in cases if id_.startswith("narrator_")),
     }
@@ -472,3 +476,108 @@ def test_main_needs_a_database(monkeypatch):
 
 def test_the_cases_file_is_valid_toml():
     tomllib.loads(agent_run.AGENT_CASES.read_text())
+
+
+# ---------------------------------------------------------------------------
+# People in the loop (HITL-1, HITL-2)
+# ---------------------------------------------------------------------------
+
+OVERSIGHT = f"""
+[[cases]]
+id = "asks"
+objective = "How is each country doing?"
+as_of = "2025-12-31"
+asks = ["metric", "segment"]
+answers = ["Customers"]
+
+[[cases.plans]]
+questions = [
+  {{ about = "metric", text = "By what?", options = ["Customers", "Orders"] }},
+  {{ about = "segment", text = "Which countries?", options = ["All", "Kenya"] }},
+]
+steps = []
+
+[[cases.plans]]
+objective_restated = "Customers per country."
+
+[[cases.plans.steps]]
+id = "s1"
+tool = "ask_data"
+question = "Customers per country"
+expects = {{ segment = "country", measure = "customers" }}
+depends_on = []
+
+[cases.sql]
+"Customers per country" = ["{PER_COUNTRY}"]
+
+[[cases.evidence]]
+roles = ["measure", "segment"]
+sql = "{PER_COUNTRY}"
+
+[[cases]]
+id = "approved"
+extends = "customers"
+plan_approval = true
+decisions = ["approve"]
+
+[[cases]]
+id = "rejected"
+extends = "customers"
+approval_token_threshold = 1
+decisions = ["reject"]
+status = "cancelled"
+evidence = []
+"""
+
+
+def oversight_cases(tmp_path, old="", new=""):
+    customers = CASES.split("[[cases]]")[1].replace(
+        "customers_per_country", "customers"
+    )
+    text = f"[[cases]]{customers}{OVERSIGHT}"
+    assert old in text
+    path = tmp_path / "oversight.toml"
+    path.write_text(text.replace(old, new) if old else text)
+    return path
+
+
+def test_the_harness_answers_and_decides(db_url, tmp_path):
+    results = agent_run.run(db_url, cases_path=oversight_cases(tmp_path))
+
+    assert [(r.id, r.reason) for r in results] == [
+        ("customers", "ok"),
+        ("asks", "ok"),
+        ("approved", "ok"),
+        ("rejected", "ok"),
+    ]
+    assert [(r.asked, r.approvals) for r in results] == [
+        ([], 0),
+        (["metric", "segment"], 0),
+        ([], 1),
+        ([], 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case, old, new, reason",
+    [
+        (
+            "asks",
+            'asks = ["metric", "segment"]\nanswers = ["Customers"]',
+            "",
+            "asked about ['metric', 'segment'], expected []",
+        ),
+        (
+            "approved",
+            'plan_approval = true\ndecisions = ["approve"]',
+            "plan_approval = true",
+            "1 approvals, expected 0",
+        ),
+    ],
+)
+def test_asking_or_waiting_needlessly_fails(db_url, tmp_path, case, old, new, reason):
+    path = oversight_cases(tmp_path, old, new)
+
+    (result,) = agent_run.run(db_url, cases_path=path, case_ids=[case])
+
+    assert (result.status, result.reason) == ("cancelled", reason)

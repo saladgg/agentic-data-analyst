@@ -103,6 +103,21 @@ milestone question (the largest decline), the fastest-growing category,
 revenue shares, a total over a series with a missing month (which must say
 so), and a follow-up question when the first query missed a period.
 
+### Questions and approvals
+
+A case can say that the run must wait for a person, and what they reply:
+
+```toml
+asks = ["metric", "period"]   # what it must ask about; default: nothing
+answers = ["Revenue", "2025"] # one per question
+plan_approval = true          # as in the API request
+approval_token_threshold = 1  # AGENT_APPROVAL_TOKEN_THRESHOLD for this case
+decisions = ["approve"]       # or "reject", one per approval expected
+```
+
+Asking when `asks` is empty fails the case, as does not asking when it
+isn't, so a live run measures both guessing and needless questions.
+
 ### Reports
 
 Every completed run must have a report in which each number is a metric's

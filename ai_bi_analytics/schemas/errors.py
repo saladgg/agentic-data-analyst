@@ -17,7 +17,8 @@ class ErrorResponse(BaseModel):
             "query_too_expensive, invalid_cursor, llm_unavailable, "
             "dependency_unavailable, query_timeout, request_too_large, "
             "run_not_found, run_not_cancellable, too_many_active_runs, "
-            "idempotency_conflict, evidence_not_found, report_not_found."
+            "idempotency_conflict, evidence_not_found, report_not_found, "
+            "approval_not_found, run_not_waiting, invalid_answers."
         )
     )
     request_id: str = Field(description="Matches the X-Request-ID header and the logs.")
@@ -55,13 +56,18 @@ RUN_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: _error("Missing or unknown API key (unauthorized)."),
     404: _error(
         "No such run for this client (run_not_found), or no such evidence "
-        "(evidence_not_found) or report (report_not_found) in it."
+        "(evidence_not_found), report (report_not_found) or approval "
+        "(approval_not_found) in it."
     ),
-    409: _error("The run has already finished (run_not_cancellable)."),
+    409: _error(
+        "The run has already finished (run_not_cancellable), or isn't waiting "
+        "for this answer or decision (run_not_waiting)."
+    ),
     413: _error("Request body too large (request_too_large)."),
     422: _error(
-        "Invalid request (invalid_request, with `errors`), or an "
-        "Idempotency-Key reused for a different request (idempotency_conflict).",
+        "Invalid request (invalid_request, with `errors`), an "
+        "Idempotency-Key reused for a different request (idempotency_conflict), "
+        "or answers that don't match the run's questions (invalid_answers).",
         ValidationErrorResponse,
     ),
     429: _error(

@@ -1,11 +1,13 @@
 """
 Executes a claimed run (agent backlog RUN-1, RUN-4 to RUN-6, PLAN-4,
-VAL-2, RPT-3, RPT-4).
+VAL-2, RPT-3, RPT-4, HITL-1, HITL-2).
 
     queued ─► planning ─► executing ─► analysing ─► reporting ─► completed
                              │  ▲
                              ▼  │
                          replanning        (at most AGENT_MAX_REPLANS)
+    planning ─► needs_input                (then back to planning)
+    planning | replanning ─► awaiting_approval      (then executing)
     any non-terminal ─► failed | cancelled
 
 The planner turns the objective into a validated plan (agent/planner.py).
@@ -16,6 +18,17 @@ an answer without the expected shape or without a period a computation
 needs), the run goes back to the planner
 with what it has learned so far: summaries of the evidence gathered and
 the failure. Other failures fail the run.
+
+A run stops to wait for a person in two places. The planner may ask about
+an ambiguous objective, once. And a plan goes to the client for approval
+before any of its steps run if the request said so, if its estimated
+tokens are over ``AGENT_APPROVAL_TOKEN_THRESHOLD``, or if it replaces a
+plan that was approved. Waiting ends this runner's part: it gives the
+lease up, and nothing here moves a waiting run on. The answer or the
+decision does (``RunStore.answer``, ``decide``), and a worker then claims
+the run in the state that left it in. A rejected run is ``cancelled``,
+which is terminal. Before executing, the runner checks once more that the
+plan is the one approved, word for word.
 
 When the steps are done, code assembles findings from the computed metrics
 (agent/findings.py) and checks them against the evidence
@@ -64,6 +77,9 @@ from ai_bi_analytics.agent.findings import assemble
 from ai_bi_analytics.agent.models import (
     CANCELLED_CODE,
     COMPUTE,
+    WAITING,
+    ApprovalKind,
+    Decision,
     Evidence,
     Metric,
     Plan,
@@ -205,8 +221,9 @@ class RunRunner:
 
     def execute(self, run: Run, stop: threading.Event | None = None) -> Run:
         """
-        Advances a claimed run until it finishes, or until ``stop`` is set
-        (between steps; the caller then releases the lease).
+        Advances a claimed run until it finishes or waits for a person, or
+        until ``stop`` is set (between steps; the caller then releases the
+        lease).
         """
         with (
             bind_run(run.id),
@@ -233,7 +250,7 @@ class RunRunner:
                 )
             span.set_attribute("aibi.run.status", run.status.value)
         if run.is_terminal:
-            started = cast(datetime, run.started_at)
+            started = cast(datetime, run.clock_started_at)
             finished = cast(datetime, run.finished_at)
             attrs = {"status": run.status.value}
             metrics.agent_runs.add(1, attrs)
@@ -254,13 +271,16 @@ class RunRunner:
             if run.status is RunStatus.PLANNING:
                 if run.plan is None:
                     run = self._plan(run)
-                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+                if run.status is RunStatus.PLANNING:  # it has a plan
+                    run = self._start_plan(run)
             if run.status is RunStatus.REPLANNING:
                 # Already re-planned if the current plan has no failed step
                 # (a worker stopped between saving the plan and moving on).
                 if self._unresolved_failures(run):
                     run = self._plan(run)
-                run = self.store.transition(run, RunStatus.EXECUTING, self.owner)
+                run = self._start_plan(run)
+            if run.status in WAITING:
+                return run
             if run.status is RunStatus.ANALYSING:
                 run = self._analyse(run)
                 if run.status is not RunStatus.REPORTING:
@@ -282,6 +302,7 @@ class RunRunner:
 
     def _execute(self, run: Run, stop: threading.Event | None) -> Run:
         plan = cast(Plan, run.plan)
+        self._require_approved(run)
         done = self.store.completed_step_ids(run)
         for position, step in enumerate(topological_order(plan.steps)):
             if step.id in done:
@@ -301,7 +322,7 @@ class RunRunner:
             raise RunStoppedError(CANCELLED_CODE, "The run was cancelled.")
         self.deps.budget.check(
             fresh.usage,
-            started_at=cast(datetime, fresh.started_at),
+            started_at=cast(datetime, fresh.clock_started_at),
             now=self.store.clock(),
             in_flight_tokens=in_flight_tokens,
         )
@@ -332,7 +353,10 @@ class RunRunner:
         ]
 
     def _plan(self, run: Run) -> Run:
-        """Plans the run (again), with what earlier steps found."""
+        """
+        Plans the run (again), with what earlier steps found. The run
+        returned has the plan, or is in ``needs_input``.
+        """
         cfg = self.deps.cfg
         failures = self._unresolved_failures(run)
         completed = self.store.completed_steps(run)
@@ -351,6 +375,7 @@ class RunRunner:
             )
             + self._computed(run, completed),
             failures=tuple(failures),
+            clarification=self.store.get_clarification(run.client_id, run.id),
         )
         done = {
             s.step_id: PlanStep(s.step_id, s.tool, dict(s.input)) for s in completed
@@ -374,6 +399,19 @@ class RunRunner:
                     f"The planner couldn't produce a plan: {exc.public_message}",
                 ) from exc
             span.set_attribute("aibi.plan.steps", len(plan.steps))
+        if plan.questions:
+            run = self.store.ask(
+                run,
+                self.owner,
+                plan.questions,
+                ttl=self._input_ttl,
+                input_tokens=spent.input_tokens,
+                output_tokens=spent.output_tokens,
+            )
+            metrics.agent_oversight.add(
+                1, {"kind": "clarification", "outcome": "asked"}
+            )
+            return run
         taken = {*done, *(s.step_id for s in self.store.failed_steps(run))}
         return self.store.save_plan(
             run,
@@ -383,6 +421,66 @@ class RunRunner:
             input_tokens=spent.input_tokens,
             output_tokens=spent.output_tokens,
         )
+
+    # ------------------------------------------------------------------
+    # Approval
+    # ------------------------------------------------------------------
+
+    @property
+    def _input_ttl(self) -> timedelta:
+        return timedelta(seconds=self.deps.cfg.agent_input_ttl_seconds)
+
+    def _start_plan(self, run: Run) -> Run:
+        """On to executing the current plan, or to wait for its approval."""
+        plan = cast(Plan, run.plan)
+        estimate = self.deps.planner.estimate(plan, run.usage)
+        threshold = self.deps.cfg.agent_approval_token_threshold
+        kind, reasons = ApprovalKind.PLAN, []
+        if run.plan_approval:
+            reasons.append("You asked to approve the plan before it runs.")
+        if 0 < threshold < estimate:
+            kind = ApprovalKind.SPEND
+            reasons.append(
+                f"The analysis is estimated at {estimate} tokens, over the "
+                f"{threshold} that need no approval."
+            )
+        if self.store.list_approvals(run.client_id, run.id):
+            reasons.append("This plan replaces the one you approved: a step failed.")
+        # A plan without steps only says what the data can't answer.
+        if not reasons or not plan.steps:
+            return self.store.transition(run, RunStatus.EXECUTING, self.owner)
+        run = self.store.request_approval(
+            self._checkpoint(run),
+            self.owner,
+            kind=kind,
+            reason=" ".join(reasons),
+            estimated_tokens=estimate,
+            ttl=self._input_ttl,
+        )
+        metrics.agent_oversight.add(1, {"kind": kind.value, "outcome": "asked"})
+        return run
+
+    def _require_approved(self, run: Run) -> None:
+        """
+        The last check before steps run. ``_start_plan`` and the store
+        already see to it, so a failure here is a bug or a changed row.
+        """
+        approvals = self.store.list_approvals(run.client_id, run.id)
+        plan = cast(Plan, run.plan)
+        if not plan.steps or not (approvals or run.plan_approval):
+            return
+        latest = approvals[-1] if approvals else None
+        if (
+            latest is None
+            or latest.decision is not Decision.APPROVED
+            or latest.plan_version != run.plan_version
+            or latest.plan != plan
+        ):
+            logger.error("Refused to execute a plan that wasn't approved")
+            raise RunStoppedError(
+                RunErrorCode.NOT_APPROVED,
+                "The plan isn't the one that was approved, so it wasn't run.",
+            )
 
     def _computed(self, run: Run, completed: list[Step]) -> tuple[str, ...]:
         """Summaries of the metrics completed compute steps made."""
@@ -421,7 +519,7 @@ class RunRunner:
             tool = self.deps.registry.get(step.tool)
             self.store.start_step(run, step, position, self.owner)
             llm, guarded = self._guarded_llm(run)
-            started_at = cast(datetime, run.started_at)
+            started_at = cast(datetime, run.clock_started_at)
             ctx = ToolContext(
                 cfg=self.deps.cfg,
                 client_id=run.client_id,

@@ -28,11 +28,12 @@ export function Investigations() {
   const key = useRef<{ form: string; id: string }>(null);
   const runs = useQuery({ queryKey: ["runs"], queryFn: api.runs, staleTime: 0 });
   const start = useMutation({
-    mutationFn: ({ objective, asOf }: { objective: string; asOf: string }) => {
+    mutationFn: (asked: { objective: string; asOf: string; approve: boolean }) => {
+      const { objective, asOf, approve } = asked;
       // The same form sent twice (a double click, a lost reply) is one run.
-      const form = JSON.stringify([objective, asOf]);
+      const form = JSON.stringify([objective, asOf, approve]);
       if (key.current?.form !== form) key.current = { form, id: crypto.randomUUID() };
-      return api.startRun(objective, asOf, key.current.id);
+      return api.startRun(objective, asOf, approve, key.current.id);
     },
     onSuccess: (run) => router.push(`/investigations/${run.id}`),
   });
@@ -41,7 +42,9 @@ export function Investigations() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const objective = String(form.get("objective")).trim();
-    if (objective) start.mutate({ objective, asOf: String(form.get("as_of")) });
+    if (!objective) return;
+    const approve = form.has("approve");
+    start.mutate({ objective, asOf: String(form.get("as_of")), approve });
   }
 
   return (
@@ -62,6 +65,15 @@ export function Investigations() {
             placeholder="Compare monthly revenue by country for the last six months and identify the largest decline."
           />
         </div>
+        <label className="flex min-h-11 items-center gap-3">
+          <input
+            type="checkbox"
+            name="approve"
+            className="size-5 shrink-0 accent-plum"
+            defaultChecked={again.get("approve") === "plan"}
+          />
+          Let me approve the plan before it runs
+        </label>
         <div className="flex flex-wrap items-end gap-4">
           <div>
             <label htmlFor="as_of" className="block pb-1 font-medium">

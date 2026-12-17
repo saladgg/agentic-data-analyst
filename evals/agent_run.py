@@ -13,7 +13,9 @@ result has, and its rows against a reference query), whether it reported a
 limitation, and its findings: the headline metric's identity (topic,
 metric, segment) and value against a known answer, never any wording.
 Every completed run must also have a report whose prose has no number that
-isn't a metric's. With recorded answers, a case can say what the narrator's
+isn't a metric's. A run that waits for a person gets the case's ``answers``
+or its next ``decision``; a case also fails if its run asks, or wants an
+approval, where it shouldn't. With recorded answers, a case can say what the narrator's
 checks must make of its ``narratives``, and name a golden Markdown report.
 
 - ``replay`` (CI): the planner's answers come from the case's ``plans``
@@ -44,7 +46,15 @@ from typing import Any, cast
 
 import redis
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import Evidence, Finding, Metric, Run, RunStatus
+from ai_bi_analytics.agent.models import (
+    WAITING,
+    Clarification,
+    Evidence,
+    Finding,
+    Metric,
+    Run,
+    RunStatus,
+)
 from ai_bi_analytics.agent.report.checks import Vocabulary, coverage
 from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.agent.report.render import render_markdown
@@ -131,6 +141,16 @@ class AgentCase:
     limitation: bool = False
     evidence: tuple[ExpectedEvidence, ...] = ()
     findings: tuple[ExpectedFinding, ...] = ()
+    # What the run must ask about (metric, period, segment), and the answers
+    # it gets. A live model may word or split its questions differently: it
+    # gets the first answer to each question past the last one.
+    asks: tuple[str, ...] = ()
+    answers: tuple[str, ...] = ()
+    # Whether the request asks to approve plans, the server's token
+    # threshold, and the decision each approval gets, in order.
+    plan_approval: bool = False
+    approval_token_threshold: int = 0
+    decisions: tuple[str, ...] = ()
     # Replay only.
     report: ExpectedReport | None = None
     plans: tuple[str, ...] = ()
@@ -213,6 +233,11 @@ def load_agent_cases(path: Path = AGENT_CASES, facts: Path = FACTS) -> list[Agen
             findings=tuple(
                 _expected_finding(f, fact_sql) for f in item.get("findings", ())
             ),
+            asks=tuple(item.get("asks", ())),
+            answers=tuple(item.get("answers", ())),
+            plan_approval=item.get("plan_approval", False),
+            approval_token_threshold=item.get("approval_token_threshold", 0),
+            decisions=tuple(item.get("decisions", ())),
             report=_expected_report(item.get("report")),
             plans=_recorded(item.get("plans", ())),
             narratives=_recorded(item.get("narratives", ())),
@@ -289,6 +314,9 @@ class AgentCaseResult:
     report_coverage: float | None
     report_warnings: int
     report_tokens: int
+    # What the run asked about, and how many approvals it waited for.
+    asked: list[str]
+    approvals: int
 
 
 def agent_settings(cfg: Settings, store_url: str) -> Settings:
@@ -436,6 +464,37 @@ def _pipeline_builder(cfg: Settings, context: SemanticContext | None):
     return build
 
 
+def _oversight_problem(case: AgentCase, asked: list[str], approvals: int) -> str | None:
+    """Asked or waited where it shouldn't have, or didn't where it should."""
+    if sorted(asked) != sorted(case.asks):
+        return f"asked about {asked}, expected {list(case.asks)}"
+    if approvals != len(case.decisions):
+        return f"{approvals} approvals, expected {len(case.decisions)}"
+    return None
+
+
+def _reply(case: AgentCase, store: RunStore, run: Run) -> Run:
+    """Does what the person would; returns the run in its next state."""
+    if run.status is RunStatus.NEEDS_INPUT:
+        asked = cast(Clarification, store.get_clarification(EVAL_CLIENT, run.id))
+        count = len(asked.questions)
+        answers = [*case.answers, *case.answers[:1] * count][:count]
+        if not answers:
+            return store.request_cancel(EVAL_CLIENT, run.id)
+        return store.answer(EVAL_CLIENT, run.id, answers, by="eval")
+    approvals = store.list_approvals(EVAL_CLIENT, run.id)
+    if len(approvals) > len(case.decisions):
+        return store.request_cancel(EVAL_CLIENT, run.id)
+    decided, _ = store.decide(
+        EVAL_CLIENT,
+        run.id,
+        approvals[-1].id,
+        approve=case.decisions[len(approvals) - 1] == "approve",
+        by="eval",
+    )
+    return decided
+
+
 def run_case(
     case: AgentCase,
     *,
@@ -447,6 +506,9 @@ def run_case(
     replay: bool = True,
     update_golden: bool = False,
 ) -> AgentCaseResult:
+    cfg = cfg.model_copy(
+        update={"agent_approval_token_threshold": case.approval_token_threshold}
+    )
     counter = CountingProvider(provider)
     deps = RunnerDeps(
         cfg=cfg,
@@ -457,10 +519,24 @@ def run_case(
     )
     runner = RunRunner(deps, owner="eval")
     created, _ = store.create_run(
-        NewRun(EVAL_CLIENT, case.objective, case.as_of), max_active=1000
+        NewRun(
+            EVAL_CLIENT,
+            case.objective,
+            case.as_of,
+            plan_approval=case.plan_approval,
+        ),
+        max_active=1000,
     )
     started = time.perf_counter()
     run = runner.execute(cast(Run, store.claim(runner.owner, run_id=created.id)))
+    while run.status in WAITING:
+        run = _reply(case, store, run)
+        if not run.is_terminal:
+            claimed = cast(Run, store.claim(runner.owner, run_id=run.id))
+            run = runner.execute(claimed)
+    clarification = store.get_clarification(EVAL_CLIENT, run.id)
+    asked = [q.about.value for q in clarification.questions] if clarification else []
+    approvals = len(store.list_approvals(EVAL_CLIENT, run.id))
     evidence = [
         store.get_evidence(EVAL_CLIENT, run.id, e.id)
         for e in store.list_evidence(EVAL_CLIENT, run.id)
@@ -468,7 +544,9 @@ def run_case(
     findings = store.list_findings(EVAL_CLIENT, run.id)
     metrics = {m.id: m for m in store.list_metrics(EVAL_CLIENT, run.id)}
     with sessions() as session:
-        reason = score(case, run, evidence, findings, metrics, session)
+        reason = _oversight_problem(case, asked, approvals) or score(
+            case, run, evidence, findings, metrics, session
+        )
     seconds = time.perf_counter() - started
     report = None
     if run.status is RunStatus.COMPLETED:
@@ -492,6 +570,8 @@ def run_case(
         report_coverage=_coverage(report) if report else None,
         report_warnings=len(info.warnings) if info else 0,
         report_tokens=info.input_tokens + info.output_tokens if info else 0,
+        asked=asked,
+        approvals=approvals,
     )
 
 

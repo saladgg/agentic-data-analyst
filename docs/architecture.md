@@ -218,10 +218,9 @@ for callers that only need the rows.
 
 ## Agent layer (in progress)
 
-Phases 1 to 4 are built: durable runs, planned by the model, executed
-through tools, with exact metrics, validated findings and a report. Human
-oversight (Phase 5: `awaiting_approval` and `needs_input` below) is
-planned. The design is in
+Phases 1 to 5 are built: durable runs, planned by the model, executed
+through tools, with exact metrics, validated findings and a report, and
+two places where a run waits for a person. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -241,7 +240,7 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-### What runs today (Phases 1 to 4)
+### What runs today (Phases 1 to 5)
 
 A run is planned by the model, checked by code, then executed step by
 step through read-only tools. A step that fails in a way another
@@ -253,8 +252,8 @@ it: it writes placeholders, and code fills them in.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`. Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
-| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings` and `reports` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`, `/oversight` (questions, approvals and the replies), `POST /input` (answers) and `POST /approvals/{aid}` (approve or reject). Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings`, `reports`, `clarifications` and `approvals` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. Clarifications and approvals change once, when they are answered or decided; a trigger refuses any later UPDATE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
 | Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
 | Planner | `agent/planner.py` | One structured call (`LLMClient.plan`, `LLM_PLAN_MODEL`, schema `analysis_plan`, strict). Static rules; the objective, `as_of`, the client's narrowed scope, glossary, tool catalogue and, on a re-plan, evidence and failure summaries go in `untrusted_block`s (I-8). Code then validates: known tools, valid inputs, dependencies that resolve without cycles, `compute` inputs whose step returns what the operation needs, new step ids, and steps, `ask_data` calls and estimated tokens within what the run has left. One re-prompt with the reasons, then `plan_invalid`. An empty plan with a `limitation` completes the run: "the data can't answer this" is an answer. |
@@ -267,9 +266,20 @@ it: it writes placeholders, and code fills them in.
 | Narrator | `agent/report/narrator.py`, `checks.py` | One structured call (`LLMClient.narrate`, `LLM_NARRATE_MODEL`) with the findings, their metrics and caveats as `untrusted_block`s. Code rejects: a number not written as `{{m:<id>}}` (digits or words; years of the run, dates and names in the data are allowed), an id the narrator wasn't given, a metric in a sentence about another segment, a recommendation without a finding, and a cited finding whose caveats it doesn't list. Caveats are listed by id and printed word for word by code. Causal wording is a warning, printed in the report. One re-prompt with the reasons; then, or when the LLM, budget or deadline gives out, the report uses fixed phrases and says why (`fallback_reason`). Only a cancel stops a run here. |
 | Rendering | `agent/report/render/` | On demand, deterministic. Markdown is canonical, with everything from the run escaped. HTML is one Jinja2 template with autoescape; its own CSP allows only the three version-pinned Vega scripts (SRI) and one hashed inline script, with no `eval`. Charts always have their table next to them, which is also the fallback without JavaScript. Served as an attachment, because the API's own CSP blocks scripts. |
 | Runner | `agent/runner.py` | queued → planning → executing → analysing → reporting → completed, with executing → replanning → executing at most `AGENT_MAX_REPLANS` times, after a step fails with `contract_mismatch`, `query_failed`, `unsafe_sql`, `query_too_expensive`, `truncated_input`, `invalid_input` or `insufficient_evidence`. Steps run in dependency order, one at a time, each persisted before the next; re-planned steps get new ids (s3, s4, ...) and may depend on completed ones. Resumes skip completed steps, a run resumed in replanning doesn't plan twice, and one resumed in reporting only writes the report. |
+| Clarification | `agent/planner.py`, `RunStore.ask`/`answer` | When the objective has no clear metric, period or segment and the readings would give different answers, the planner may ask instead of planning: at most 2 questions with 2 to 5 suggested answers, once per run, before anything has run. Code rejects questions at any other time. The run goes to `needs_input`; the answers come back to the planner in an `untrusted_block`, and the run to `planning`. |
+| Approval | `agent/runner.py`, `RunStore.request_approval`/`decide` | A plan waits in `awaiting_approval` if the request set `plan_approval`, if the run's estimated tokens are over `AGENT_APPROVAL_TOKEN_THRESHOLD` (kind `spend`), or if it replaces a plan that was approved. The estimate is what the run has spent plus `AGENT_ASK_DATA_TOKEN_ESTIMATE` per data question, without the report's text. Approving moves the run to `executing`; rejecting cancels it (`approval_rejected`). Before any step, the runner checks again that the latest approval is an approval, of this version, of exactly this plan, and otherwise fails `not_approved`. |
+| Waiting | `RunStore`, `agent/oversight.py` | A waiting run has no lease and can't be claimed, so it holds no worker, and no code in the runner moves it on: only a reply, a cancel or the expiry does, each conditional on the run still waiting, so of two at once one counts. After `AGENT_INPUT_TTL_SECONDS` it is cancelled (`input_expired`, `approval_expired`), by the worker's next poll or the API's next submission or reply. Time spent waiting doesn't count against `AGENT_MAX_RUN_SECONDS`; the run does count as one of the client's active runs. |
 | Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, planner calls included, so a cancel stops a self-correction mid-step (I-7). Each tool also has its own timeout. The daily `SpendBudget` still applies, plus an active-runs cap per client. |
-| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, `agent.report`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens`, `.reports{narrative,reason}` (how often the prose falls back, and why), `.report.duration`. |
-| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers). Reports: every number resolves to a metric, golden Markdown files, and narrators that misbehave in each way above (`make eval-agent-replay`, 100% in CI; live nightly). |
+| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, `agent.report`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens`, `.reports{narrative,reason}` (how often the prose falls back, and why), `.report.duration`, `.oversight{kind,outcome}` (what was asked, and how it ended). |
+| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers). Reports: every number resolves to a metric, golden Markdown files, and narrators that misbehave in each way above. An ambiguous objective must be asked about and the others must not, and rejected plans must leave no evidence (`make eval-agent-replay`, 100% in CI; live nightly). |
+
+**Who approves.** An API key says which client is calling, not which
+person, so `decided_by` and `answered_by` are the client id, and whoever
+holds the key can approve what the same key submitted. An approval is
+therefore a check on the plan and its cost, not separation of duties. In
+the web app, where everyone shares one client, anyone signed in can
+approve any run. Naming the person, and deciding who may approve, needs
+the per-user identity and roles planned in the root `todos.md`.
 
 The decisions below (D-1 to D-13) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match
@@ -306,6 +316,11 @@ value in a chart names the metric or query result it shows (`trace`), so
 a click on it opens the same panel as a click on a figure. Charts in
 reports stored before report version 2 have no `trace` and only show
 tooltips.
+
+A run that waits shows its questions as a form, or its plan with the
+reason, the estimated tokens and two buttons, and how long is left. The
+page keeps polling, so a reply from someone else shows up too. Finished
+runs keep what was asked and said under "Questions and approvals".
 
 Limits to know about:
 

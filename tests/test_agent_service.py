@@ -51,7 +51,7 @@ def test_migrations_match_the_store_tables(tmp_path):
         )
 
     assert diff == []
-    assert migrate.current(engine, None) == "0004_reports"
+    assert migrate.current(engine, None) == "0005_oversight"
     migrate.downgrade(engine, None, "base")
     assert migrate.current(engine, None) is None
     engine.dispose()
@@ -67,8 +67,8 @@ def test_migrate_cli(tmp_path, monkeypatch, capsys):
 
     lines = capsys.readouterr().out.splitlines()
     assert lines == [
-        "agent schema at revision: 0004_reports",
-        "agent schema at revision: 0004_reports",
+        "agent schema at revision: 0005_oversight",
+        "agent schema at revision: 0005_oversight",
         "agent schema at revision: None",
     ]
 
@@ -102,6 +102,13 @@ def test_postgres_store_engine_is_pooled_with_a_connect_timeout():
 
     assert engine.pool.size() == 5  # type: ignore[attr-defined]
     engine.dispose()
+
+
+def test_request_hash_binds_the_approval_but_keeps_old_keys_valid():
+    day = date(2025, 12, 31)
+
+    assert request_hash("a", day) == request_hash("a", day, plan_approval=False)
+    assert request_hash("a", day) != request_hash("a", day, plan_approval=True)
 
 
 def test_request_hash_binds_objective_and_date():

@@ -91,6 +91,13 @@ agent_steps = _meter.create_counter(
     "aibi.agent.steps",
     description="Executed run steps, by tool and outcome (ok or an error code).",
 )
+agent_oversight = _meter.create_counter(
+    "aibi.agent.oversight",
+    description=(
+        "What runs asked people, by kind (clarification, plan or spend) and "
+        "outcome (asked, answered, approved, rejected or expired)."
+    ),
+)
 agent_validations = _meter.create_counter(
     "aibi.agent.validations",
     description="Validation checks on runs' findings, by check and outcome.",

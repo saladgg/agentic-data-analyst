@@ -7,12 +7,13 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-16):** Phases 0 to 4 released (v1.7.0), and
-> Phase 4b (the web app) done on `feat/web-app`.
+> **Status (2026-12-17):** Phases 0 to 4b released (v1.8.0), and
+> Phase 5 (human oversight) done on `feat/human-oversight`.
 > **Two things need a funded OpenAI account** (design doc §9): BASE-1's
 > live-model numbers, and any live evaluation of the planner and the
-> narrator, including the first human narrative review. Phase 5 is
-> next, starting with HITL-1. Supersedes the root-level
+> narrator, including the first human narrative review and whether a real
+> model asks when it should (HITL-1). Phase 6 is next, starting with
+> RELY-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -613,36 +614,50 @@ with a live model.
 
 ---
 
-## Phase 5 — Human oversight 🟡 (M) → `feat(agent): clarification and approvals`
+## Phase 5 — Human oversight 🟢 (M) → `feat(agent): clarification and approvals`
 
-- [ ] **HITL-1 — Clarification.** (M)
-  - [ ] The planner may return `needs_input` with at most 2 focused
+- [x] **HITL-1 — Clarification.** (M)
+  - [x] The planner may return `needs_input` with at most 2 focused
     questions, each with suggested options, only for an ambiguous metric
-    definition, period or segment. The run moves to `needs_input`.
-  - [ ] `POST /runs/{id}/input` with answers sends the run back to
+    definition, period or segment. The run moves to `needs_input`. Once per
+    run, and never after something has run: code rejects it then.
+  - [x] `POST /runs/{id}/input` with answers sends the run back to
     `planning`, with the answers in an untrusted block.
-  - [ ] Expiry (`AGENT_INPUT_TTL`), after which the run moves to
-    `cancelled` with a reason.
-- [ ] **HITL-2 — Approvals.** (M)
-  - [ ] `agent.approvals`: run id, kind (`plan`, `spend`), the proposed
+  - [x] Expiry (`AGENT_INPUT_TTL`), after which the run moves to
+    `cancelled` with a reason. *Note:* the setting is
+    `AGENT_INPUT_TTL_SECONDS`, like the others, and covers approvals too.
+- [x] **HITL-2 — Approvals.** (M)
+  - [x] `agent.approvals`: run id, kind (`plan`, `spend`), the proposed
     action (plan snapshot and cost estimate), reason, expiry, decision,
     decided by, decided at and a comment.
-  - [ ] `plan`: when the request set `plan_approval: true`. `spend`: when
-    the estimated run tokens exceed `AGENT_APPROVAL_TOKEN_THRESHOLD`.
-  - [ ] `POST /runs/{id}/approvals/{aid}` (approve or reject). Only the
+  - [x] `plan`: when the request set `plan_approval: true`. `spend`: when
+    the estimated run tokens exceed `AGENT_APPROVAL_TOKEN_THRESHOLD`
+    (default 0: never, so existing deployments don't change). A plan that
+    needs both is one approval, of kind `spend`, with both reasons.
+  - [x] `POST /runs/{id}/approvals/{aid}` (approve or reject). Only the
     run's own client can decide; with API-key auth the approver identity
     is the client id. Document that per-user identity needs the planned
     RBAC work (root `todos.md`, django-authz).
-  - [ ] A rejection is terminal for that action. The runner has no code
+  - [x] A rejection is terminal for that action. The runner has no code
     path that proceeds after a rejection, and a test asserts it.
-  - [ ] An approved plan is executed **as approved**: re-planning after
-    approval needs a new approval.
-- [ ] **UX-2 — Oversight in the UI.** (S) In the web app (Phase 4b).
-  - [ ] Clarification form, approve/reject buttons with the plan and cost
+  - [x] An approved plan is executed **as approved**: re-planning after
+    approval needs a new approval. The runner compares the plan with the
+    approved snapshot before any step.
+  - [x] Added: an answer or a decision can't be rewritten once given (a
+    trigger, as for evidence), and of two decisions at once one counts.
+  - [x] Added: waiting time doesn't use up the run's deadline.
+- [x] **UX-2 — Oversight in the UI.** (S) In the web app (Phase 4b).
+  - [x] Clarification form, approve/reject buttons with the plan and cost
     shown, and an expiry countdown.
+  - [x] Added: a finished run keeps what was asked, said and decided.
 
 **Exit:** the ambiguous-objective eval case asks instead of guessing.
 Approval and rejection paths are persisted, auditable and enforced.
+
+**Shown 2026-12-17:** with recorded model answers, in the agent evals and
+through the web app in a browser: an ambiguous objective asked about,
+answered and reported; a plan approved and run; a plan rejected, with
+nothing queried. Not yet shown: a live model deciding when to ask.
 
 ---
 

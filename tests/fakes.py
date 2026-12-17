@@ -23,6 +23,7 @@ def plan_json(*steps: dict, limitation: str | None = None, **extra) -> str:
             "assumptions": extra.get("assumptions", []),
             "limitation": limitation,
             "period": extra.get("period", {"from": None, "to": None}),
+            "questions": extra.get("questions", []),
             "steps": [
                 {
                     "id": step.get("id", f"s{i}"),

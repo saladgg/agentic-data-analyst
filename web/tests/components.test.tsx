@@ -249,7 +249,27 @@ describe("Investigations", () => {
     expect(await sent("POST")[0]!.json()).toEqual({
       objective: "Why?",
       as_of: "2025-12-31",
+      plan_approval: false,
     });
+  });
+
+  it("can ask to see the plan first, and keeps that when started again", async () => {
+    nav.search = new URLSearchParams({ objective: "Why?", approve: "plan" });
+    replies["GET runs"] = { runs: [] };
+    replies["POST runs"] = run;
+    show(<Investigations />);
+    const box = screen.getByLabelText("Let me approve the plan before it runs");
+    expect(box).toBeChecked();
+    const button = screen.getByRole("button", { name: "Investigate" });
+    await userEvent.click(button);
+    await waitFor(() => expect(sent("POST")).toHaveLength(1));
+    await userEvent.click(box);
+    await userEvent.click(button);
+    await waitFor(() => expect(sent("POST")).toHaveLength(2));
+    const bodies = await Promise.all(sent("POST").map((r) => r.json()));
+    expect(bodies.map((b) => b.plan_approval)).toEqual([true, false]);
+    const keys = sent("POST").map((r) => r.headers.get("idempotency-key"));
+    expect(keys[0]).not.toBe(keys[1]);
   });
 
   it("lists past ones, and starts from an earlier question", async () => {
@@ -339,7 +359,138 @@ describe("Investigation", () => {
     replies["GET runs/ID/steps"] = { steps: [step] };
     replies["GET runs/ID/metrics"] = { metrics: [] };
     replies["GET runs/ID/report"] = reportOf("Words");
+    replies["GET runs/ID/oversight"] = { clarification: null, approvals: [] };
   }
+
+  const soon = () => new Date(Date.now() + 90 * 60_000).toISOString();
+  const clarification = () => ({
+    questions: [
+      { about: "metric", text: "Worst by what?", options: ["Revenue", "Orders"] },
+      { about: "period", text: "When?", options: ["2024", "2025"] },
+    ],
+    asked_at: "2026-01-02T10:00:00Z",
+    expires_at: soon(),
+    answers: null,
+  });
+  const approval = () => ({
+    id: "ap1",
+    kind: "plan",
+    reason: "You asked to approve the plan.",
+    plan_version: 1,
+    assumptions: ["Completed orders only."],
+    estimated_tokens: 3015,
+    expires_at: soon(),
+    decision: null,
+    decided_at: null,
+    comment: null,
+  });
+
+  it("puts the run's questions, and sends an option or other words", async () => {
+    live({ status: "needs_input" });
+    replies["GET runs/ID/plan"] = { current: null };
+    replies["GET runs/ID/oversight"] = {
+      clarification: clarification(),
+      approvals: [],
+    };
+    replies["POST runs/ID/input"] = run;
+    show(<Investigation id={RUN_ID} />);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Waiting for your answer",
+    );
+    const metricQuestion = screen.getByRole("group", { name: "Worst by what?" });
+    await userEvent.click(within(metricQuestion).getByLabelText("Orders"));
+    const go = screen.getByRole("button", { name: "Continue" });
+    fireEvent.submit(go.closest("form")!); // the second one is still open
+    const own = screen.getByLabelText("Your own answer: When?");
+    await userEvent.type(own, "  ");
+    fireEvent.submit(go.closest("form")!);
+    expect(sent("POST")).toEqual([]);
+    await userEvent.type(own, "Since May");
+    const period = screen.getByRole("group", { name: "When?" });
+    expect(within(period).getByLabelText("Something else")).toBeChecked();
+    expect(screen.getByText(/^Cancelled in 1 h (29|30) min/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await userEvent.click(go);
+    await waitFor(() => expect(sent("POST")).toHaveLength(1));
+    expect(await sent("POST")[0]!.json()).toEqual({
+      answers: ["Orders", "Since May"],
+    });
+  });
+
+  it.each([
+    ["Approve and run", "approve", "Looks right", "Looks right"],
+    ["Reject and stop", "reject", " ", null],
+  ])("shows the plan with its cost: %s", async (name, decision, typed, comment) => {
+    live({ status: "awaiting_approval" });
+    replies["GET runs/ID/steps"] = { steps: [] };
+    replies["GET runs/ID/oversight"] = {
+      clarification: null,
+      approvals: [{ ...approval(), id: "old", decision: "approved" }, approval()],
+    };
+    replies["POST runs/ID/approvals/ap1"] = run;
+    show(<Investigation id={RUN_ID} />);
+    const panel = await screen.findByRole("region", { name: "Run this plan?" });
+    expect(panel).toHaveTextContent("You asked to approve the plan.");
+    expect(panel).toHaveTextContent("Completed orders only.");
+    expect(panel).toHaveTextContent("about 3,015 model tokens");
+    expect(screen.getByText("Revenue?")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await userEvent.type(screen.getByLabelText(/^Comment/), typed);
+    await userEvent.click(screen.getByRole("button", { name }));
+    await waitFor(() => expect(sent("POST")).toHaveLength(1));
+    expect(await sent("POST")[0]!.json()).toEqual({ decision, comment });
+  });
+
+  it("says when a decision came too late", async () => {
+    live({ status: "awaiting_approval" });
+    const late = { ...approval(), assumptions: [], expires_at: "2026-01-01T00:00:00Z" };
+    replies["GET runs/ID/oversight"] = { clarification: null, approvals: [late] };
+    replies["POST runs/ID/approvals/ap1"] = {
+      status: 409,
+      body: { detail: "The run isn't waiting for this.", code: "run_not_waiting" },
+    };
+    show(<Investigation id={RUN_ID} />);
+    expect(await screen.findByText(/^The time to reply is over/)).toBeVisible();
+    expect(screen.queryByText("It assumes:")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Approve and run" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The run isn't waiting for this.",
+    );
+    expect(screen.getByRole("button", { name: "Approve and run" })).toBeEnabled();
+  });
+
+  it("keeps what was asked and said with a finished run", async () => {
+    live({
+      status: "cancelled",
+      plan_approval: true,
+      error: { code: "approval_rejected", message: "The plan was rejected." },
+    });
+    const decided_at = "2026-01-02T11:30:00Z";
+    replies["GET runs/ID/oversight"] = {
+      clarification: { ...clarification(), answers: ["Orders"] },
+      approvals: [
+        { ...approval(), decision: "approved", decided_at },
+        {
+          ...approval(),
+          id: "ap2",
+          plan_version: 2,
+          decision: "rejected",
+          comment: "Too broad",
+        },
+        { ...approval(), id: "ap3", plan_version: 3 },
+      ],
+    };
+    show(<Investigation id={RUN_ID} />);
+    const summary = await screen.findByText("Questions and approvals");
+    const words = summary.closest("details")!.textContent;
+    expect(words).toContain("Worst by what?OrdersWhen?Not answered");
+    expect(words).toContain("Approved, 2 Jan 2026, 11:30 UTC");
+    expect(words).toContain("Plan 2, about 3,015 tokensRejectedToo broad");
+    expect(words).toContain("Plan 3, about 3,015 tokensNot decided");
+    expect(
+      screen.getByRole("link", { name: "Change it and try again" }),
+    ).toHaveAttribute("href", expect.stringContaining("&approve=plan"));
+  });
 
   it("follows a run to its report", async () => {
     live({ status: "executing" }, { status: "completed" });

@@ -2,7 +2,8 @@
 Analysis-run storage on a real PostgreSQL (agent backlog RUN-2, RUN-3,
 RUN-5, EVD-1): the migrations, the agent role's privileges in both
 directions (invariant I-4), SKIP LOCKED claiming, insert-only plans,
-evidence, metrics, findings and reports, and the audit log's run columns.
+evidence, metrics, findings and reports, replies that can't be rewritten,
+two decisions at once, and the audit log's run columns.
 
 Skipped unless these are set (CI sets them), e.g. against compose:
 
@@ -16,16 +17,26 @@ owner_role set to the owner above); the tests run the migrations.
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from threading import Barrier
 
 import pytest
 from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import RunStatus, StepStatus, single_question_plan
+from ai_bi_analytics.agent.models import (
+    Ambiguity,
+    ApprovalKind,
+    Question,
+    RunStatus,
+    StepStatus,
+    single_question_plan,
+)
 from ai_bi_analytics.agent.report.models import Profile
 from ai_bi_analytics.agent.service import assert_agent_role_is_safe
 from ai_bi_analytics.agent.store import Analysis, NewRun, RunStore, agent_tables
+from ai_bi_analytics.core.errors import RunNotWaitingError
 from ai_bi_analytics.core.request_context import bind_run
 from ai_bi_analytics.db.session import UnsafeDatabaseRoleError
 from ai_bi_analytics.services.audit import AuditLog, audited
@@ -65,7 +76,8 @@ def store(owner):
     with owner.begin() as conn:
         conn.execute(
             text(
-                f"TRUNCATE {SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
+                f"TRUNCATE {SCHEMA}.approvals, {SCHEMA}.clarifications, "
+                f"{SCHEMA}.reports, {SCHEMA}.findings, {SCHEMA}.metrics, "
                 f"{SCHEMA}.evidence, {SCHEMA}.plans, "
                 f"{SCHEMA}.run_events, {SCHEMA}.steps, {SCHEMA}.runs"
             )
@@ -99,7 +111,7 @@ def test_migrations_match_the_store_tables(owner):
         diff = compare_metadata(context, agent_tables(SCHEMA).metadata)
 
     assert diff == []
-    assert migrate.current(owner, SCHEMA) == "0004_reports"
+    assert migrate.current(owner, SCHEMA) == "0005_oversight"
 
 
 def test_agent_role_holds_run_state_only(owner):
@@ -270,6 +282,89 @@ def test_what_a_run_found_is_insert_only_for_the_agent_role(store):
                 store.engine.begin() as conn,
             ):
                 conn.execute(text(statement))
+
+
+def waiting_for_approval(store):
+    run = store.claim("w1", run_id=queue(store).id)
+    run = store.transition(run, RunStatus.PLANNING, "w1")
+    run = store.save_plan(run, single_question_plan("Revenue?"), "w1")
+    run = store.request_approval(
+        run,
+        "w1",
+        kind=ApprovalKind.PLAN,
+        reason="Asked for.",
+        estimated_tokens=3000,
+        ttl=timedelta(hours=1),
+    )
+    (approval,) = store.list_approvals("acme", run.id)
+    return run, approval
+
+
+def test_questions_and_answers_as_the_agent_role(store):
+    run = store.claim("w1", run_id=queue(store).id)
+    run = store.transition(run, RunStatus.PLANNING, "w1")
+    question = Question(Ambiguity.METRIC, "By what?", ("Sales", "Orders"))
+    run = store.ask(run, "w1", [question], ttl=timedelta(hours=1))
+    assert store.claim("w2") is None
+    assert store.get_clarification("acme", run.id).answers is None
+
+    run = store.answer("acme", run.id, ["Sales"], by="acme")
+
+    assert run.status is RunStatus.PLANNING
+    assert store.get_clarification("acme", run.id).answers == ("Sales",)
+    assert store.claim("w2").id == run.id
+
+
+def test_a_settled_reply_cannot_be_rewritten(store):
+    run, approval = waiting_for_approval(store)
+    store.decide("acme", run.id, approval.id, approve=False, by="acme")
+
+    for statement in (
+        f"UPDATE {SCHEMA}.approvals SET decision = 'approved'",
+        f"DELETE FROM {SCHEMA}.approvals",
+    ):
+        with (
+            pytest.raises(DBAPIError, match="insert-only|permission denied"),
+            store.engine.begin() as conn,
+        ):
+            conn.execute(text(statement))
+
+
+def test_of_two_decisions_at_once_one_counts(store):
+    for _ in range(5):
+        run, approval = waiting_for_approval(store)
+        start = Barrier(2)
+
+        def decide(approve, run=run, approval=approval, start=start):
+            start.wait()
+            try:
+                store.decide("acme", run.id, approval.id, approve=approve, by="acme")
+            except RunNotWaitingError:
+                return None
+            return approve
+
+        with ThreadPoolExecutor(2) as pool:
+            won = [d for d in pool.map(decide, (True, False)) if d is not None]
+
+        assert len(won) == 1
+        (approval,) = store.list_approvals("acme", run.id)
+        assert approval.decision == ("approved" if won[0] else "rejected")
+        status = RunStatus.EXECUTING if won[0] else RunStatus.CANCELLED
+        assert store.reload(run).status is status
+        with store.engine.begin() as conn:  # the next one reuses the key
+            conn.execute(text(f"UPDATE {SCHEMA}.runs SET idempotency_key = NULL"))
+
+
+def test_expired_waits_are_cancelled(store):
+    run, _ = waiting_for_approval(store)
+    late = store.clock() + timedelta(hours=2)
+    store.clock = lambda: late
+
+    ((expired, kind),) = store.expire_waits()
+
+    assert (expired.id, kind) == (run.id, ApprovalKind.PLAN)
+    assert expired.error_code == "approval_expired"
+    assert store.expire_waits() == []
 
 
 def test_migrations_round_trip(owner):

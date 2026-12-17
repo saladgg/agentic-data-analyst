@@ -310,6 +310,17 @@ class Settings(BaseSettings):
         default=3_000, ge=100, alias="AGENT_ASK_DATA_TOKEN_ESTIMATE"
     )
 
+    # A plan estimated to bring the run's tokens over this waits for an
+    # approval (HITL-2, D-8). 0: no plan does.
+    agent_approval_token_threshold: int = Field(
+        default=0, ge=0, alias="AGENT_APPROVAL_TOKEN_THRESHOLD"
+    )
+    # How long a run waits for an answer or an approval before it is
+    # cancelled.
+    agent_input_ttl_seconds: int = Field(
+        default=14_400, ge=60, le=604_800, alias="AGENT_INPUT_TTL_SECONDS"
+    )
+
     # SKIP_DOTENV=1 ignores a local .env, so the pre-push test hook sees the
     # same configuration as CI (which has no .env) instead of a developer's.
     # extra="ignore": .env is shared with docker compose (REDIS_PASSWORD),

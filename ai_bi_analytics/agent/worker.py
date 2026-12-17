@@ -13,6 +13,9 @@ SIGTERM or SIGINT stops claiming, lets each run finish its current step,
 and gives the unfinished runs back. ``AGENT_WORKER_LIVENESS_FILE`` is
 touched on every poll, for a container health check.
 
+A run waiting for a person holds no worker. Each poll also cancels the
+runs that waited longer than ``AGENT_INPUT_TTL_SECONDS``.
+
 With ``AGENT_EXECUTION=inline`` the API process uses the same class to run
 each submitted run once it has responded (``run_inline``).
 """
@@ -30,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from ai_bi_analytics.agent.models import Run
+from ai_bi_analytics.agent.oversight import expire_waits
 from ai_bi_analytics.agent.runner import RunRunner
 from ai_bi_analytics.core.config import Settings
 
@@ -115,6 +119,7 @@ class Worker:
         with ThreadPoolExecutor(concurrency, thread_name_prefix="run") as pool:
             while not self.stop.is_set():
                 self._touch_liveness()
+                self._expire_waits()
                 if not slots.acquire(timeout=poll):
                     continue
                 try:
@@ -138,6 +143,12 @@ class Worker:
             logger.exception("Run %s crashed the worker thread", run.id)
         finally:
             slots.release()
+
+    def _expire_waits(self) -> None:
+        try:
+            expire_waits(self.store)
+        except Exception:
+            logger.warning("Ending expired waits failed", exc_info=True)
 
     def _touch_liveness(self) -> None:
         if self.liveness_file is not None:
