@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -47,6 +48,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from evals import dataset
+from evals.regression import percentile
 from evals.scoring import rows_match
 
 HERE = Path(__file__).resolve().parent
@@ -133,6 +135,8 @@ class CaseResult:
     llm_calls: int
     input_tokens: int
     output_tokens: int
+    # From question to checked rows, the model's time included.
+    seconds: float
 
 
 def eval_settings(
@@ -171,6 +175,7 @@ def run_case(
     session.rollback()
     counter.calls, counter.usage = 0, LLMUsage()
     sql: str | None = None
+    started = time.perf_counter()
     try:
         response = pipeline.run(
             case.question, db=session, client_id="eval", explain=False
@@ -187,6 +192,7 @@ def run_case(
         passed = rows_match(expected, actual, ordered=case.ordered)
         reason = "ok" if passed else f"wrong result: {actual[:5]!r}"
     finally:
+        seconds = time.perf_counter() - started
         session.rollback()
     return CaseResult(
         id=case.id,
@@ -196,6 +202,7 @@ def run_case(
         llm_calls=counter.calls,
         input_tokens=counter.usage.input_tokens,
         output_tokens=counter.usage.output_tokens,
+        seconds=round(seconds, 3),
     )
 
 
@@ -256,6 +263,8 @@ def summarise(results: list[CaseResult]) -> dict[str, object]:
         "llm_calls": sum(r.llm_calls for r in results),
         "input_tokens": sum(r.input_tokens for r in results),
         "output_tokens": sum(r.output_tokens for r in results),
+        "p50_seconds": percentile([r.seconds for r in results], 0.5),
+        "p95_seconds": percentile([r.seconds for r in results], 0.95),
     }
 
 

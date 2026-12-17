@@ -50,6 +50,11 @@ def test_submit_runs_inline_and_completes(agent_client, fake_llm):
         "output_tokens": 10,
         "ask_data_calls": 1,
         "steps_completed": 1,
+        "by_task": {
+            task: {"input_tokens": 10, "output_tokens": 5, "estimated_cost_usd": None}
+            for task in ("plan", "sql")
+        },
+        "estimated_cost_usd": None,  # no prices configured
     }
     assert run["plan"] == [
         {

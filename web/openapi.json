@@ -1889,7 +1889,7 @@
       "RunErrorOut": {
         "properties": {
           "code": {
-            "description": "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.",
+            "description": "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, llm_unavailable, dependency_unavailable, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.",
             "title": "Code",
             "type": "string"
           },
@@ -2229,6 +2229,26 @@
             "title": "Ask Data Calls",
             "type": "integer"
           },
+          "by_task": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TaskUsageOut"
+            },
+            "description": "The tokens by what they were for: plan, sql or narrate. Empty for runs from before this was recorded.",
+            "title": "By Task",
+            "type": "object"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "From the server's price list, at the time; null when a model the run used has no price in it.",
+            "title": "Estimated Cost Usd"
+          },
           "input_tokens": {
             "title": "Input Tokens",
             "type": "integer"
@@ -2246,7 +2266,9 @@
           "input_tokens",
           "output_tokens",
           "ask_data_calls",
-          "steps_completed"
+          "steps_completed",
+          "by_task",
+          "estimated_cost_usd"
         ],
         "title": "RunUsageOut",
         "type": "object"
@@ -2546,6 +2568,36 @@
           "name"
         ],
         "title": "TableColumn",
+        "type": "object"
+      },
+      "TaskUsageOut": {
+        "properties": {
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "estimated_cost_usd"
+        ],
+        "title": "TaskUsageOut",
         "type": "object"
       },
       "ValidationErrorResponse": {
@@ -3008,7 +3060,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3145,7 +3197,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3200,6 +3252,106 @@
       }
     },
     "/api/v1/runs/{run_id}": {
+      "delete": {
+        "description": "Deletes a finished run and everything it stored: plans, query results,\nfigures, report. 409 while it is unfinished. Can't be undone.",
+        "operationId": "delete_run_api_v1_runs__run_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or unknown API key (unauthorized)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large (request_too_large)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Postgres or Redis is unavailable (dependency_unavailable)."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete Run",
+        "tags": [
+          "runs"
+        ]
+      },
       "get": {
         "operationId": "get_run_api_v1_runs__run_id__get",
         "parameters": [
@@ -3253,7 +3405,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3382,7 +3534,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3491,7 +3643,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3623,7 +3775,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3732,7 +3884,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3851,7 +4003,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -3960,7 +4112,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4079,7 +4231,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4188,7 +4340,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4297,7 +4449,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4406,7 +4558,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4535,7 +4687,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4661,7 +4813,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {
@@ -4770,7 +4922,7 @@
                 }
               }
             },
-            "description": "The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting)."
+            "description": "The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting)."
           },
           "413": {
             "content": {

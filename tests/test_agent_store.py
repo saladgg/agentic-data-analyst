@@ -36,6 +36,7 @@ from ai_bi_analytics.agent.report.models import (
     Report,
     ReportMetadata,
 )
+from ai_bi_analytics.agent.spend import Task
 from ai_bi_analytics.agent.store import Analysis, NewRun, StaleRunError, aware
 from ai_bi_analytics.core.errors import (
     IdempotencyConflictError,
@@ -625,7 +626,7 @@ def test_plans_are_versioned_with_reasons_and_their_cost(store):
 def test_usage_outside_a_step_is_charged(store):
     run = planning(store)
 
-    run = store.add_usage(run, OWNER, input_tokens=4, output_tokens=1)
+    run = store.add_usage(run, OWNER, Task.PLAN, input_tokens=4, output_tokens=1)
 
     assert store.reload(run).usage.tokens == 5
 

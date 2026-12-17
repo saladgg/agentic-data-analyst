@@ -10,11 +10,14 @@ directly or builds clients at import time.
 
 import os
 import re
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import (
+    BaseModel,
+    ConfigDict,
     Field,
     RedisDsn,
     SecretStr,
@@ -27,6 +30,15 @@ _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 Environment = Literal["development", "staging", "production"]
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
+
+
+class ModelPrice(BaseModel):
+    """USD per million tokens."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: Decimal = Field(ge=0)
+    output: Decimal = Field(ge=0)
 
 
 class Settings(BaseSettings):
@@ -53,6 +65,7 @@ class Settings(BaseSettings):
             llm_narrate_max_tokens (int): Output cap per task.
         llm_timeout_seconds (float): Per-attempt LLM request timeout.
         llm_max_retries (int): Retries on transient LLM errors.
+        llm_prices (dict): USD per million tokens, by model.
         schema_cache_ttl_seconds (int): How long an introspected query
             scope is reused (0 disables).
         worker_threads (int): Threadpool size for the sync request path.
@@ -234,6 +247,9 @@ class Settings(BaseSettings):
         default=20.0, gt=0, le=300, alias="LLM_TIMEOUT_SECONDS"
     )
     llm_max_retries: int = Field(default=2, ge=0, le=10, alias="LLM_MAX_RETRIES")
+    # USD per million tokens, by model name, as JSON; for the estimated cost
+    # of analysis runs. A model that isn't listed has no cost.
+    llm_prices: dict[str, ModelPrice] = Field(default_factory=dict, alias="LLM_PRICES")
 
     # Threads serving the synchronous request path (see docs/architecture.md).
     worker_threads: int = Field(default=40, ge=1, le=1000, alias="WORKER_THREADS")
@@ -268,6 +284,19 @@ class Settings(BaseSettings):
     )
     # Lease expiries tolerated before a run is failed (worker_lost).
     agent_max_attempts: int = Field(default=3, ge=1, le=10, alias="AGENT_MAX_ATTEMPTS")
+    # A run nobody has worked on for this long counts as stuck (the
+    # aibi.agent.runs.stuck gauge).
+    agent_stuck_seconds: int = Field(
+        default=300, ge=10, le=86_400, alias="AGENT_STUCK_SECONDS"
+    )
+    # Tries after the first when the model or the database is unavailable,
+    # on top of the provider's own (LLM_MAX_RETRIES), within the deadline.
+    agent_max_retries: int = Field(default=3, ge=0, le=10, alias="AGENT_MAX_RETRIES")
+    # The worker deletes runs that finished longer ago than this, with all
+    # they stored. 0: keep them.
+    agent_run_retention_days: int = Field(
+        default=0, ge=0, le=3650, alias="AGENT_RUN_RETENTION_DAYS"
+    )
     agent_max_objective_length: int = Field(
         default=1000, ge=10, le=8000, alias="AGENT_MAX_OBJECTIVE_LENGTH"
     )

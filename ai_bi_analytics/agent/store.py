@@ -55,6 +55,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     case,
+    delete,
     false,
     func,
     insert,
@@ -94,12 +95,14 @@ from ai_bi_analytics.agent.models import (
     RunUsage,
     Step,
     StepStatus,
+    TaskUsage,
     Undefined,
     Unit,
     check_transition,
 )
 from ai_bi_analytics.agent.models import Column as EvidenceColumn
 from ai_bi_analytics.agent.report.models import Profile, Report
+from ai_bi_analytics.agent.spend import Task
 from ai_bi_analytics.core.errors import (
     ApprovalNotFoundError,
     EvidenceNotFoundError,
@@ -107,6 +110,7 @@ from ai_bi_analytics.core.errors import (
     InvalidAnswersError,
     ReportNotFoundError,
     RunNotCancellableError,
+    RunNotFinishedError,
     RunNotFoundError,
     RunNotWaitingError,
     TooManyActiveRunsError,
@@ -119,6 +123,8 @@ JsonOrNull = JSON(none_as_null=True).with_variant(
 )
 # Waits ended per expire_waits call; the rest go in the next one.
 EXPIRE_BATCH = 100
+# Runs deleted per purge_finished call.
+PURGE_BATCH = 100
 EventId = BigInteger().with_variant(Integer, "sqlite")
 
 
@@ -141,6 +147,9 @@ def agent_tables(schema: str | None) -> AgentTables:
     """The agent schema. Must match the migrations (tests check it)."""
     metadata = MetaData(schema=schema)
     prefix = f"{schema}." if schema else ""
+    # Deleting a run deletes the rest of it (migration 0006); on SQLite, which
+    # can't change a foreign key, the store does.
+    on_delete = "CASCADE" if schema else None
     runs = Table(
         "runs",
         metadata,
@@ -172,6 +181,7 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("waiting_since", DateTime(timezone=True)),
         Column("wait_expires_at", DateTime(timezone=True)),
         Column("waited_seconds", Integer, nullable=False, server_default="0"),
+        Column("task_usage", JsonOrNull),
         UniqueConstraint(
             "client_id", "idempotency_key", name="runs_client_idempotency_key"
         ),
@@ -197,7 +207,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("output_tokens", Integer, nullable=False),
         PrimaryKeyConstraint("run_id", "step_id", name="steps_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="steps_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="steps_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     events = Table(
@@ -211,7 +224,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("type", String(40), nullable=False),
         Column("payload", Json, nullable=False),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="run_events_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="run_events_run_id_fkey",
+            ondelete=on_delete,
         ),
         Index("run_events_run_id_idx", "run_id", "id"),
     )
@@ -228,7 +244,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "version", name="plans_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="plans_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="plans_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # Query results a run relied on (EVD-1), immutable like plans.
@@ -256,7 +275,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("size_bytes", Integer, nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="evidence_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="evidence_run_id_fkey",
+            ondelete=on_delete,
         ),
         Index("evidence_run_id_idx", "run_id", "created_at"),
     )
@@ -287,7 +309,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "id", name="metrics_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="metrics_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="metrics_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # What the metrics show (VAL-1), written once, with the validation's verdict.
@@ -309,7 +334,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("created_at", DateTime(timezone=True), nullable=False),
         PrimaryKeyConstraint("run_id", "id", name="findings_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="findings_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="findings_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # The report as data (RPT-1), rendered on demand.
@@ -326,7 +354,10 @@ def agent_tables(schema: str | None) -> AgentTables:
             "run_id", "profile", "report_version", name="reports_pkey"
         ),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="reports_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="reports_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # What a run asked before planning (HITL-1). Changed once, by the answer:
@@ -344,7 +375,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         Column("answered_by", String(64)),
         PrimaryKeyConstraint("run_id", name="clarifications_pkey"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="clarifications_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="clarifications_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     # Plans put to a person (HITL-2), changed once, by the decision.
@@ -368,7 +402,10 @@ def agent_tables(schema: str | None) -> AgentTables:
         PrimaryKeyConstraint("id", name="approvals_pkey"),
         UniqueConstraint("run_id", "plan_version", name="approvals_run_plan_key"),
         ForeignKeyConstraint(
-            ["run_id"], [f"{prefix}runs.id"], name="approvals_run_id_fkey"
+            ["run_id"],
+            [f"{prefix}runs.id"],
+            name="approvals_run_id_fkey",
+            ondelete=on_delete,
         ),
     )
     return AgentTables(
@@ -803,6 +840,55 @@ class RunStore:
             return self._load(conn, run_id, client_id)
 
     # ------------------------------------------------------------------
+    # Deleting (RELY-4). A run goes whole, once finished, or not at all.
+    # ------------------------------------------------------------------
+
+    def delete_run(self, client_id: str, run_id: str) -> None:
+        """
+        Deletes a finished run and everything stored for it.
+
+        Raises:
+            RunNotFoundError, RunNotFinishedError.
+        """
+        with self.engine.begin() as conn:
+            if not self._load(conn, run_id, client_id).is_terminal:
+                raise RunNotFinishedError()
+            self._delete(conn, [run_id])
+
+    def purge_finished(self, before: datetime) -> int:
+        """
+        Deletes up to PURGE_BATCH runs, of any client, that finished before
+        ``before``, oldest first; returns how many.
+        """
+        runs = self.tables.runs
+        with self.engine.begin() as conn:
+            old = conn.execute(
+                select(runs.c.id)
+                .where(
+                    runs.c.status.in_([s.value for s in TERMINAL]),
+                    runs.c.finished_at < before,
+                )
+                .order_by(runs.c.finished_at, runs.c.id)
+                .limit(PURGE_BATCH)
+                .with_for_update(skip_locked=True)
+            ).scalars()
+            ids = list(old)
+            if ids:
+                self._delete(conn, ids)
+        return len(ids)
+
+    def _delete(self, conn: Connection, run_ids: list[str]) -> None:
+        runs = self.tables.runs
+        conn.execute(delete(runs).where(runs.c.id.in_(run_ids)))
+        # Postgres deletes the rest with the run (ON DELETE CASCADE), as the
+        # tables' owner: this role may delete nothing but runs.
+        if self.engine.dialect.name == "postgresql":  # pragma: no cover
+            return
+        for table in self.tables.metadata.tables.values():
+            if table is not runs:
+                conn.execute(delete(table).where(table.c.run_id.in_(run_ids)))
+
+    # ------------------------------------------------------------------
     # Waiting for a person (HITL-1, HITL-2). Lock order: run, then the rest.
     # ------------------------------------------------------------------
 
@@ -1075,6 +1161,26 @@ class RunStore:
             row = conn.execute(select(runs).where(runs.c.id == found)).mappings().one()
             return _run(row)
 
+    def count_stuck(self, older_than: timedelta) -> int:
+        """
+        Unfinished runs, of any client, that nobody has worked on for that
+        long: not claimed, or their worker's lease ran out. Runs waiting for
+        a person aren't stuck.
+        """
+        runs = self.tables.runs
+        cutoff = self.clock() - older_than
+        stuck = and_(
+            runs.c.status.in_([s.value for s in ACTIVE - WAITING]),
+            or_(
+                and_(runs.c.lease_owner.is_(None), runs.c.updated_at < cutoff),
+                runs.c.lease_expires_at < cutoff,
+            ),
+        )
+        with self.engine.connect() as conn:
+            return conn.execute(
+                select(func.count()).select_from(runs).where(stuck)
+            ).scalar_one()
+
     def heartbeat(self, run: Run, owner: str) -> bool:
         """Extends the lease. False: the lease is gone (expired and taken)."""
         runs = self.tables.runs
@@ -1194,12 +1300,12 @@ class RunStore:
         reason: str | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        cost: Decimal | None = None,
     ) -> Run:
         """
         Makes ``plan`` the run's current plan, as the next version, and
         charges the planner's tokens to the run.
         """
-        runs = self.tables.runs
         now = self.clock()
         version = run.plan_version + 1
         with self.engine.begin() as conn:
@@ -1209,8 +1315,7 @@ class RunStore:
                 owner,
                 plan=plan.to_json(),
                 plan_version=version,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, Task.PLAN, input_tokens, output_tokens, cost),
                 updated_at=now,
             )
             conn.execute(
@@ -1243,6 +1348,7 @@ class RunStore:
         ttl: timedelta,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        cost: Decimal | None = None,
     ) -> Run:
         """
         Puts the planner's questions to the client and gives up the lease.
@@ -1250,7 +1356,6 @@ class RunStore:
         Raises:
             StaleRunError: the lease was lost, or the run cancelled.
         """
-        runs = self.tables.runs
         now = self.clock()
         with self.engine.begin() as conn:
             self._wait(
@@ -1260,8 +1365,7 @@ class RunStore:
                 owner,
                 now,
                 now + ttl,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, Task.PLAN, input_tokens, output_tokens, cost),
             )
             conn.execute(
                 insert(self.tables.clarifications).values(
@@ -1364,17 +1468,22 @@ class RunStore:
         self._event(conn, run.id, run.client_id, "status", payload, now)
 
     def add_usage(
-        self, run: Run, owner: str, *, input_tokens: int, output_tokens: int
+        self,
+        run: Run,
+        owner: str,
+        task: Task,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        cost: Decimal | None = None,
     ) -> Run:
-        """Charges LLM spend outside a step (a planner call that failed)."""
-        runs = self.tables.runs
+        """Charges LLM spend outside a step (the narrator, a failed planner call)."""
         with self.engine.begin() as conn:
             self._update_held(
                 conn,
                 run,
                 owner,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, task, input_tokens, output_tokens, cost),
                 updated_at=self.clock(),
             )
             return self._load(conn, run.id, run.client_id)
@@ -1562,6 +1671,7 @@ class RunStore:
         status: StepStatus,
         input_tokens: int,
         output_tokens: int,
+        cost: Decimal | None = None,
         output: dict[str, Any] | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
@@ -1575,8 +1685,7 @@ class RunStore:
                 conn,
                 run,
                 owner,
-                input_tokens=runs.c.input_tokens + input_tokens,
-                output_tokens=runs.c.output_tokens + output_tokens,
+                **self._spent(conn, run, Task.SQL, input_tokens, output_tokens, cost),
                 ask_data_calls=runs.c.ask_data_calls + int(step.tool == ASK_DATA),
                 steps_completed=runs.c.steps_completed + int(completed),
                 updated_at=now,
@@ -1618,6 +1727,33 @@ class RunStore:
             )
 
     # ------------------------------------------------------------------
+
+    def _spent(
+        self,
+        conn: Connection,
+        run: Run,
+        task: Task,
+        input_tokens: int,
+        output_tokens: int,
+        cost: Decimal | None,
+    ) -> dict[str, Any]:
+        """The run's columns with this spend added, in total and by task."""
+        runs = self.tables.runs
+        if not (input_tokens or output_tokens):
+            return {}
+        stored = conn.execute(
+            select(runs.c.task_usage).where(runs.c.id == run.id).with_for_update()
+        ).scalar_one()
+        by_task = dict(stored or {})
+        spent = TaskUsage(input_tokens, output_tokens, cost)
+        if task.value in by_task:
+            spent = TaskUsage.from_json(by_task[task.value]) + spent
+        by_task[task.value] = spent.to_json()
+        return {
+            "input_tokens": runs.c.input_tokens + input_tokens,
+            "output_tokens": runs.c.output_tokens + output_tokens,
+            "task_usage": by_task,
+        }
 
     def _update_held(
         self, conn: Connection, run: Run, owner: str, **values: Any
@@ -1681,6 +1817,10 @@ def _run(row: RowMapping) -> Run:
             output_tokens=row["output_tokens"],
             ask_data_calls=row["ask_data_calls"],
             steps_completed=row["steps_completed"],
+            by_task={
+                task: TaskUsage.from_json(usage)
+                for task, usage in (row["task_usage"] or {}).items()
+            },
         ),
         lease_owner=row["lease_owner"],
         lease_expires_at=aware(row["lease_expires_at"]),

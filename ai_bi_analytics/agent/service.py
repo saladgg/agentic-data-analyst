@@ -9,7 +9,7 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from opentelemetry import propagate
@@ -18,6 +18,7 @@ from sqlalchemy.engine import make_url
 
 from ai_bi_analytics.agent.migrate import schema_for
 from ai_bi_analytics.agent.models import Approval, Run
+from ai_bi_analytics.agent.outcome import record_end
 from ai_bi_analytics.agent.oversight import expire_waits
 from ai_bi_analytics.agent.report.build import for_profile
 from ai_bi_analytics.agent.report.models import Profile, Report
@@ -47,13 +48,16 @@ class AgentServices:
     worker: Worker
 
     def close(self) -> None:
+        metrics.watch_stuck_runs(None)
         self.worker.stop.set()
         self.engine.dispose()
 
 
 def build_agent_engine(cfg: Settings) -> Engine:
     url = str(cfg.agent_database_url)
-    kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    # A failed statement is logged with its exception, which would otherwise
+    # quote the parameters: objectives, evidence rows (RELY-5).
+    kwargs: dict[str, Any] = {"pool_pre_ping": True, "hide_parameters": True}
     if make_url(url).get_backend_name() == "postgresql":
         kwargs.update(
             pool_size=cfg.agent_worker_concurrency + 2,
@@ -87,6 +91,8 @@ def build_agent_services(cfg: Settings, resources: "Resources") -> AgentServices
         ),
         audit=resources.audit,
     )
+    stuck_after = timedelta(seconds=cfg.agent_stuck_seconds)
+    metrics.watch_stuck_runs(lambda: store.count_stuck(stuck_after))
     runner = RunRunner(deps, worker_owner(cfg.agent_execution))
     worker = Worker(runner, cfg, liveness_file=cfg.agent_worker_liveness_file)
     return AgentServices(engine, store, runner, worker)
@@ -176,7 +182,34 @@ def decide_approval(
             "outcome": "approved" if approve else "rejected",
         },
     )
+    if run.is_terminal:
+        record_end(run)
     return run, approval
+
+
+def cancel_run(agent: AgentServices, *, client_id: str, run_id: str) -> Run:
+    """
+    Raises:
+        RunNotFoundError, RunNotCancellableError
+    """
+    run = agent.store.request_cancel(client_id, run_id)
+    # Otherwise a worker has it, and ends it.
+    if run.is_terminal:
+        record_end(run)
+    return run
+
+
+def delete_run(agent: AgentServices, *, client_id: str, run_id: str) -> None:
+    """
+    Deletes a finished run with its evidence and report. The audit log
+    keeps its rows: they say what was queried, not what came back.
+
+    Raises:
+        RunNotFoundError, RunNotFinishedError
+    """
+    agent.store.delete_run(client_id, run_id)
+    logger.info("Run %s deleted by its client", run_id)
+    metrics.agent_runs_deleted.add(1, {"reason": "request"})
 
 
 def generate_report(

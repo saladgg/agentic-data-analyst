@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 
 class RunStatus(StrEnum):
@@ -124,6 +124,9 @@ class RunErrorCode(StrEnum):
     TOOL_FAILED = "tool_failed"
     VALIDATION_FAILED = "validation_failed"
     WORKER_LOST = "worker_lost"
+    # Still unavailable after the retries (RELY-1).
+    LLM_UNAVAILABLE = "llm_unavailable"
+    DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
     INTERNAL = "internal"
     # The plan about to run isn't the one that was approved.
     NOT_APPROVED = "not_approved"
@@ -138,6 +141,42 @@ CANCELLED_CODE = "cancelled"
 
 
 @dataclass(frozen=True)
+class TaskUsage:
+    """What one LLM task (plan, sql, narrate) of a run has spent."""
+
+    input_tokens: int
+    output_tokens: int
+    # Estimated; None when the model has no price.
+    cost_usd: Decimal | None
+
+    def __add__(self, other: "TaskUsage") -> "TaskUsage":
+        known = self.cost_usd is not None and other.cost_usd is not None
+        return TaskUsage(
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+            cast(Decimal, self.cost_usd) + cast(Decimal, other.cost_usd)
+            if known
+            else None,
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cost_usd": None if self.cost_usd is None else format(self.cost_usd, "f"),
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "TaskUsage":
+        cost = data["cost_usd"]
+        return cls(
+            data["input_tokens"],
+            data["output_tokens"],
+            None if cost is None else Decimal(cost),
+        )
+
+
+@dataclass(frozen=True)
 class RunUsage:
     """What a run has spent, persisted on the run row after every step."""
 
@@ -145,10 +184,20 @@ class RunUsage:
     output_tokens: int = 0
     ask_data_calls: int = 0
     steps_completed: int = 0
+    # The same tokens by task. Empty for runs older than migration 0006.
+    by_task: dict[str, TaskUsage] = field(default_factory=dict, compare=False)
 
     @property
     def tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    @property
+    def cost_usd(self) -> Decimal | None:
+        """Estimated; None when part of it, or all, has no known price."""
+        costs = [task.cost_usd for task in self.by_task.values()]
+        if not costs or None in costs:
+            return None
+        return sum((cast(Decimal, c) for c in costs), Decimal(0))
 
 
 @dataclass(frozen=True)

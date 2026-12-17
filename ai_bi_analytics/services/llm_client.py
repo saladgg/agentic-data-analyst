@@ -6,7 +6,9 @@ Two layers:
 - ``ChatProvider``: one chat completion against a vendor API. Providers
   register by name (``register_provider``) and ``LLM_PROVIDER`` selects
   one. A provider owns one SDK client (and its HTTP pool) for the life of
-  the process, with a request timeout and bounded retries.
+  the process, with a request timeout and bounded retries of failures
+  that can pass by themselves (an outage, a rate limit; not a used-up
+  quota, agent backlog RELY-1).
 - ``LLMClient``: the tasks, each with its own model and token cap:
   ``generate_sql`` (structured output) and ``explain`` for the pipeline,
   ``plan`` and ``narrate`` for analysis runs. All return the provider's token
@@ -17,7 +19,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import openai
 from openai import OpenAI
@@ -26,6 +28,7 @@ from opentelemetry import trace
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.errors import LLMUnavailableError
+from ai_bi_analytics.core.retry import backoff_seconds
 from ai_bi_analytics.services.explanation import (
     EXPLANATION_RULES,
     build_explanation_prompt,
@@ -132,6 +135,35 @@ def build_provider(cfg: Settings) -> ChatProvider:
     return factory(cfg)
 
 
+RETRY_STATUSES = frozenset({408, 409, 429})
+# These come as a 429 too, but waiting doesn't help: someone has to pay.
+QUOTA_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
+RETRY_BASE_SECONDS = 0.5
+# The longest the provider may make a caller wait (Retry-After).
+MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def is_transient(exc: openai.APIError) -> bool:
+    """Whether the same request may succeed a moment later."""
+    if isinstance(exc, openai.APIConnectionError):  # includes timeouts
+        return True
+    if not isinstance(exc, openai.APIStatusError) or exc.code in QUOTA_CODES:
+        return False
+    return exc.status_code in RETRY_STATUSES or exc.status_code >= 500
+
+
+def retry_delay(exc: openai.APIError, attempt: int) -> float:
+    """What the provider asks for, if that is reasonable; else a backoff."""
+    if isinstance(exc, openai.APIStatusError):
+        try:
+            asked = float(exc.response.headers.get("retry-after", ""))
+        except ValueError:
+            asked = 0.0
+        if 0 < asked <= MAX_RETRY_AFTER_SECONDS:
+            return asked
+    return backoff_seconds(attempt, RETRY_BASE_SECONDS)
+
+
 @register_provider("openai")
 class OpenAIProvider:
     """OpenAI chat completions."""
@@ -141,18 +173,20 @@ class OpenAIProvider:
     def __init__(self, cfg: Settings) -> None:
         key = cfg.openai_api_key.get_secret_value() if cfg.openai_api_key else ""
         self._client: OpenAI | None = None
+        self._max_retries = cfg.llm_max_retries
+        self._sleep = time.sleep
         if not key:
             # The app still starts (health checks, local work without a
             # key); queries fail with llm_unavailable. Outside development
             # the startup checks refuse to boot instead.
             logger.warning("OPENAI_API_KEY is not set; LLM requests will fail")
             return
-        # One client, one HTTP pool, per process (audit PERF-2). The SDK
-        # retries connection errors, 408/409/429 and 5xx with backoff.
+        # One client, one HTTP pool, per process (audit PERF-2). The SDK's
+        # own retries are off: it retries every 429, a used-up quota too.
         self._client = OpenAI(
             api_key=key,
             timeout=cfg.llm_timeout_seconds,
-            max_retries=cfg.llm_max_retries,
+            max_retries=0,
         )
 
     def complete(
@@ -198,12 +232,12 @@ class OpenAIProvider:
             outcome = "error"
             try:
                 try:
-                    response = self._client.chat.completions.create(**request)
+                    response = self._create(request)
                 except openai.APIError as exc:
                     # Provider errors carry request ids, quota and account
                     # details; keep them in the log, not the response
                     # (audit SEC-4).
-                    raise LLMUnavailableError() from exc
+                    raise LLMUnavailableError(retryable=is_transient(exc)) from exc
 
                 usage = _usage(getattr(response, "usage", None))
                 _record_usage(span, model, usage)
@@ -223,6 +257,28 @@ class OpenAIProvider:
                     time.perf_counter() - started,
                     {"model": model, "outcome": outcome},
                 )
+
+    def _create(self, request: dict[str, Any]) -> Any:
+        """One completion, tried again after failures that may pass."""
+        attempt = 0
+        while True:
+            try:
+                return cast(OpenAI, self._client).chat.completions.create(**request)
+            except openai.APIError as exc:
+                if exc.code in QUOTA_CODES:
+                    logger.error("The LLM provider's quota is used up (%s)", exc.code)
+                if attempt >= self._max_retries or not is_transient(exc):
+                    raise
+                delay = retry_delay(exc, attempt)
+                attempt += 1
+                logger.warning(
+                    "LLM request failed (%s); retry %d of %d in %.1f s",
+                    type(exc).__name__,
+                    attempt,
+                    self._max_retries,
+                    delay,
+                )
+                self._sleep(delay)
 
     def close(self) -> None:
         if self._client is not None:

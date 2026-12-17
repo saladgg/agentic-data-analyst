@@ -2,8 +2,8 @@
 Analysis runs (agent backlog RUN-7, RUN-9, VAL-1, RPT-6, HITL-1, HITL-2).
 Mounted under /api/v1 only when AGENT_ENABLED.
 
-Submitting, cancelling, answering, deciding and generating a report count
-against the client's rate limit. Reading a run doesn't: clients poll, and
+Submitting, cancelling, deleting, answering, deciding and generating a
+report count against the client's rate limit. Reading a run doesn't: clients poll, and
 a poll is a single indexed read. Every read is scoped to the calling
 client; another client's run is 404.
 """
@@ -26,6 +26,8 @@ from ai_bi_analytics.agent.service import (
     generate_report,
     submit_run,
 )
+from ai_bi_analytics.agent.service import cancel_run as cancel
+from ai_bi_analytics.agent.service import delete_run as delete
 from ai_bi_analytics.api.deps import (
     get_agent,
     get_app_settings,
@@ -398,5 +400,18 @@ def cancel_run(
     A queued or waiting run is cancelled at once; a running one stops before its next
     step or LLM call. 409 when the run has already finished.
     """
-    run = agent.store.request_cancel(principal.client_id, str(run_id))
+    run = cancel(agent, client_id=principal.client_id, run_id=str(run_id))
     return RunResponse.from_run(run)
+
+
+@router.delete("/runs/{run_id}", status_code=204)
+def delete_run(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(rate_limited_client),
+    agent: AgentServices = Depends(get_agent),
+) -> None:
+    """
+    Deletes a finished run and everything it stored: plans, query results,
+    figures, report. 409 while it is unfinished. Can't be undone.
+    """
+    delete(agent, client_id=principal.client_id, run_id=str(run_id))

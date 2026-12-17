@@ -65,6 +65,11 @@ class LLMUnavailableError(AppError):
     code = "llm_unavailable"
     default_message = "The language model is unavailable. Try again shortly."
 
+    def __init__(self, message: str | None = None, *, retryable: bool = False) -> None:
+        """``retryable``: the cause may pass by itself (an outage, a rate limit)."""
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class DependencyUnavailableError(AppError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -119,6 +124,12 @@ class RunNotCancellableError(AppError):
     status_code = status.HTTP_409_CONFLICT
     code = "run_not_cancellable"
     default_message = "The run has already finished."
+
+
+class RunNotFinishedError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "run_not_finished"
+    default_message = "The run hasn't finished. Cancel it first."
 
 
 class RunNotWaitingError(AppError):

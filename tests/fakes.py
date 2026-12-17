@@ -197,4 +197,6 @@ def fake_openai_provider(
 
     monkeypatch.setattr(llm_client, "OpenAI", FakeOpenAI)
     monkeypatch.setattr(settings, "openai_api_key", SecretStr("sk-test"))
-    return llm_client.OpenAIProvider(settings)
+    provider = llm_client.OpenAIProvider(settings)
+    provider._sleep = lambda _seconds: None
+    return provider

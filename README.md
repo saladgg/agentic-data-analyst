@@ -127,7 +127,7 @@ A filter is applied by rewriting every reference to the table in the executed SQ
 - **Errors:** every error, including 401, 404, 429 and validation errors, has the same `{detail, code, request_id}` body, and OpenAPI documents it.
 
 ### Evaluation harness
-[`evals/`](evals/README.md) runs golden questions through the real pipeline against a seeded shop database and scores the returned rows, not the SQL text. CI runs it on every PR with recorded model answers (deterministic, must score 100%); a nightly workflow runs it against the real model. `--self-correction-attempts 0` and `--no-semantic-context` measure what those features are worth. Agent cases (`evals/agent_cases.toml`) run whole analysis runs the same way, with recorded plans and SQL in CI.
+[`evals/`](evals/README.md) runs golden questions through the real pipeline against a seeded shop database and scores the returned rows, not the SQL text. CI runs it on every PR with recorded model answers (deterministic, must score 100%); a nightly workflow runs it against the real model. `--self-correction-attempts 0` and `--no-semantic-context` measure what those features are worth. Agent cases (`evals/agent_cases.toml`) run whole analysis runs the same way, with recorded plans and SQL in CI; the nightly run also compares the two and fails on the limits in `evals/thresholds.toml`.
 
 ### Task-level LLM interface
 SQL generation asks the model for JSON against a strict schema: the query, the tables it used, and any assumptions it made about an ambiguous question. The assumptions are returned to the client. SQL generation and explanation each have their own model and output cap (`LLM_SQL_*`, `LLM_EXPLAIN_*`). One SDK client per process carries a timeout (`LLM_TIMEOUT_SECONDS`) and bounded retries (`LLM_MAX_RETRIES`), and token usage is logged per query. Providers register by name, so another backend is one class away ([docs/architecture.md](docs/architecture.md#llm-layer)).
@@ -152,6 +152,7 @@ Implemented as a Redis Lua script ([`ai_bi_analytics/core/lua/sliding_window_rat
   - `aibi.queries` (by source and client), `aibi.cache.lookups` and `aibi.schema_cache.lookups` (hit/miss), `aibi.errors` (by code), `aibi.rate_limit.denials`;
   - `aibi.llm.duration` and `aibi.llm.tokens`;
   - `aibi.query.rows` and `aibi.query.truncated`;
+  - `aibi.agent.*` for analysis runs, with a Grafana dashboard and alert rules in [`example/monitoring/`](example/monitoring);
   - HTTP and DB-pool metrics from the auto-instrumentation.
 
 Point `OTEL_EXPORTER_OTLP_ENDPOINT` at an OpenTelemetry Collector (or any OTLP backend: Grafana Alloy, Tempo/Mimir, Honeycomb, …). With `OTEL_ENABLED=false` the instrumentation does nothing.
@@ -374,7 +375,7 @@ Settings load from the environment (or `.env`) via [`core/config.py`](ai_bi_anal
 | `LLM_PROVIDER` / `OPENAI_API_KEY` | `openai` / — | LLM backend. Without a key the API starts only in development |
 | `LLM_SQL_MODEL` / `LLM_SQL_MAX_TOKENS` | `gpt-4o-mini` / `1000` | Model and output cap for SQL generation |
 | `LLM_EXPLAIN_MODEL` / `LLM_EXPLAIN_MAX_TOKENS` | `gpt-4o-mini` / `400` | Model and output cap for explanations |
-| `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `20` / `2` | Per-attempt timeout and retries on transient errors |
+| `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `20` / `2` | Per-attempt timeout and retries on transient errors (never on a spent quota) |
 | `LOG_LEVEL` | `INFO` | Root and uvicorn log level |
 | `LOG_FORMAT` | `json` outside dev, `text` in dev | Log line format |
 | `LOG_QUESTIONS` | `false` | Log question text instead of a hash + length |

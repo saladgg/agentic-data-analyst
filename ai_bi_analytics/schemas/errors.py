@@ -60,8 +60,9 @@ RUN_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
         "(approval_not_found) in it."
     ),
     409: _error(
-        "The run has already finished (run_not_cancellable), or isn't waiting "
-        "for this answer or decision (run_not_waiting)."
+        "The run has already finished (run_not_cancellable), hasn't yet "
+        "(run_not_finished, when deleting), or isn't waiting for this answer "
+        "or decision (run_not_waiting)."
     ),
     413: _error("Request body too large (request_too_large)."),
     422: _error(

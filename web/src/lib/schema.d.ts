@@ -155,7 +155,12 @@ export interface paths {
     get: operations["get_run_api_v1_runs__run_id__get"];
     put?: never;
     post?: never;
-    delete?: never;
+    /**
+     * Delete Run
+     * @description Deletes a finished run and everything it stored: plans, query results,
+     *     figures, report. 409 while it is unfinished. Can't be undone.
+     */
+    delete: operations["delete_run_api_v1_runs__run_id__delete"];
     options?: never;
     head?: never;
     patch?: never;
@@ -1294,7 +1299,7 @@ export interface components {
     RunErrorOut: {
       /**
        * Code
-       * @description budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.
+       * @description budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, validation_failed, worker_lost, llm_unavailable, dependency_unavailable, not_approved or internal. Of a cancelled run: input_expired, approval_expired or approval_rejected.
        */
       code: string;
       /** Message */
@@ -1439,6 +1444,18 @@ export interface components {
     RunUsageOut: {
       /** Ask Data Calls */
       ask_data_calls: number;
+      /**
+       * By Task
+       * @description The tokens by what they were for: plan, sql or narrate. Empty for runs from before this was recorded.
+       */
+      by_task: {
+        [key: string]: components["schemas"]["TaskUsageOut"];
+      };
+      /**
+       * Estimated Cost Usd
+       * @description From the server's price list, at the time; null when a model the run used has no price in it.
+       */
+      estimated_cost_usd: string | null;
       /** Input Tokens */
       input_tokens: number;
       /** Output Tokens */
@@ -1567,6 +1584,15 @@ export interface components {
        * @default false
        */
       numeric: boolean;
+    };
+    /** TaskUsageOut */
+    TaskUsageOut: {
+      /** Estimated Cost Usd */
+      estimated_cost_usd: string | null;
+      /** Input Tokens */
+      input_tokens: number;
+      /** Output Tokens */
+      output_tokens: number;
     };
     /** ValidationErrorResponse */
     ValidationErrorResponse: {
@@ -1922,7 +1948,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2021,7 +2047,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2106,7 +2132,90 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Request body too large (request_too_large). */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Invalid request (invalid_request, with `errors`), an Idempotency-Key reused for a different request (idempotency_conflict), or answers that don't match the run's questions (invalid_answers). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ValidationErrorResponse"];
+        };
+      };
+      /** @description Rate limit (rate_limited), daily token budget (budget_exceeded) or too many unfinished runs (too_many_active_runs). */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description Postgres or Redis is unavailable (dependency_unavailable). */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  delete_run_api_v1_runs__run_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Missing or unknown API key (unauthorized). */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description No such run for this client (run_not_found), or no such evidence (evidence_not_found), report (report_not_found) or approval (approval_not_found) in it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2196,7 +2305,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2281,7 +2390,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2369,7 +2478,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2454,7 +2563,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2540,7 +2649,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2625,7 +2734,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2714,7 +2823,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2799,7 +2908,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2884,7 +2993,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -2969,7 +3078,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3059,7 +3168,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3155,7 +3264,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -3240,7 +3349,7 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
-      /** @description The run has already finished (run_not_cancellable), or isn't waiting for this answer or decision (run_not_waiting). */
+      /** @description The run has already finished (run_not_cancellable), hasn't yet (run_not_finished, when deleting), or isn't waiting for this answer or decision (run_not_waiting). */
       409: {
         headers: {
           [name: string]: unknown;

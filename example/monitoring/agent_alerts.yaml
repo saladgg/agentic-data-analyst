@@ -1,0 +1,37 @@
+# Prometheus alert rules for analysis runs (agent backlog RELY-3, RELY-5).
+# Starting points: set the thresholds and labels to fit your traffic.
+groups:
+  - name: ai-bi-analytics-agent
+    rules:
+      - alert: AnalysisRunsStuck
+        # The API reports this too, so it also fires when no worker is up.
+        expr: max(aibi_agent_runs_stuck) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} analysis runs are stuck"
+          description: >-
+            Nobody has worked on them for AGENT_STUCK_SECONDS. Check that the
+            worker is running and can reach its database, and whether it has
+            more runs than AGENT_WORKER_CONCURRENCY can handle.
+
+      - alert: AnalysisRunsFailing
+        expr: |
+          sum(increase(aibi_agent_runs_total{status="failed"}[30m]))
+            / sum(increase(aibi_agent_runs_total{status=~"completed|failed"}[30m])) > 0.25
+          and sum(increase(aibi_agent_runs_total{status=~"completed|failed"}[30m])) >= 4
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of analysis runs failed in 30 minutes"
+          description: The dashboard's "Why runs failed" panel has the codes.
+
+      - alert: AnalysisValidationFailed
+        # A number didn't match its evidence. The run was stopped before its
+        # report, but the cause is a bug.
+        expr: sum by (check) (increase(aibi_agent_validations_total{outcome="failed"}[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Analysis findings failed the {{ $labels.check }} check"

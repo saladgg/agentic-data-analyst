@@ -57,8 +57,10 @@ the handlers in `main.py`, which map them to client-safe JSON.
 - `ChatProvider`: one chat completion against a vendor. Providers register
   by name (`@register_provider("openai")`) and `LLM_PROVIDER` picks one.
   The OpenAI provider keeps a single SDK client per process, with
-  `LLM_TIMEOUT_SECONDS` per attempt and `LLM_MAX_RETRIES` retries (the SDK
-  retries connection errors, 408/409/429 and 5xx with backoff).
+  `LLM_TIMEOUT_SECONDS` per attempt and `LLM_MAX_RETRIES` retries, with
+  jittered backoff, on connection errors, 408/409/429 and 5xx. We retry
+  ourselves, not the SDK, because it can't tell a rate limit from a spent
+  quota: both are a 429, and `insufficient_quota` fails at once.
 - `LLMClient`: the tasks. `generate_sql()` asks for JSON against a strict
   schema and parses it (`services/nl_to_sql.py`); a provider without
   structured output can answer with bare SQL, which the parser accepts
@@ -218,7 +220,7 @@ for callers that only need the rows.
 
 ## Agent layer (in progress)
 
-Phases 1 to 5 are built: durable runs, planned by the model, executed
+Phases 1 to 6 are built: durable runs, planned by the model, executed
 through tools, with exact metrics, validated findings and a report, and
 two places where a run waits for a person. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
@@ -240,7 +242,7 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-### What runs today (Phases 1 to 5)
+### What runs today (Phases 1 to 6)
 
 A run is planned by the model, checked by code, then executed step by
 step through read-only tools. A step that fails in a way another
@@ -252,10 +254,10 @@ it: it writes placeholders, and code fills them in.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`, `/oversight` (questions, approvals and the replies), `POST /input` (answers) and `POST /approvals/{aid}` (approve or reject). Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
-| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings`, `reports`, `clarifications` and `approvals` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE and DELETE, and the role has no DELETE. Clarifications and approvals change once, when they are answered or decided; a trigger refuses any later UPDATE. |
-| Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, no DELETE. Checked at API and worker startup (I-4). |
-| Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
+| Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`, `DELETE /runs/{id}` (a finished run, whole), `/oversight` (questions, approvals and the replies), `POST /input` (answers) and `POST /approvals/{aid}` (approve or reject). Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings`, `reports`, `clarifications` and `approvals` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE, and DELETE unless the whole run goes. Clarifications and approvals change once, when they are answered or decided; a trigger refuses any later UPDATE. |
+| Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, and DELETE on `runs`. Checked at API and worker startup (I-4). |
+| Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. It also deletes runs past `AGENT_RUN_RETENTION_DAYS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
 | Planner | `agent/planner.py` | One structured call (`LLMClient.plan`, `LLM_PLAN_MODEL`, schema `analysis_plan`, strict). Static rules; the objective, `as_of`, the client's narrowed scope, glossary, tool catalogue and, on a re-plan, evidence and failure summaries go in `untrusted_block`s (I-8). Code then validates: known tools, valid inputs, dependencies that resolve without cycles, `compute` inputs whose step returns what the operation needs, new step ids, and steps, `ask_data` calls and estimated tokens within what the run has left. One re-prompt with the reasons, then `plan_invalid`. An empty plan with a `limitation` completes the run: "the data can't answer this" is an answer. |
 | Tools | `agent/tools/` | A registry of read-only tools (one with side effects is refused) with typed inputs and a closed error set. `describe_scope`: the client's scope and glossary. `ask_data`: a question (never SQL, I-1) through `QueryPipeline.run(explain=False)` in an audited session (`endpoint='agent'`, `run_id`, `step_id`, `request_id = run:<id>`). Its result must fit the step's expected roles (`period`, `segment`, `measure`; `contract.py`), or it is asked once more with the problem spelled out, then fails `contract_mismatch`. |
 | Evidence | `agent/tools/ask_data.py`, `agent/summary.py` | Each result is stored with the SQL that ran (row filters applied), assumptions, `truncated`, `source` (llm or cache), `executed_at`, scope and context fingerprints and `sql_model`, capped per run (`AGENT_MAX_EVIDENCE_BYTES`). Cached answers carry when they were computed (an older entry without that is a miss). The planner sees only bounded summaries: columns, roles, row count, exact min/max/sum, first and last rows. |
@@ -270,8 +272,9 @@ it: it writes placeholders, and code fills them in.
 | Approval | `agent/runner.py`, `RunStore.request_approval`/`decide` | A plan waits in `awaiting_approval` if the request set `plan_approval`, if the run's estimated tokens are over `AGENT_APPROVAL_TOKEN_THRESHOLD` (kind `spend`), or if it replaces a plan that was approved. The estimate is what the run has spent plus `AGENT_ASK_DATA_TOKEN_ESTIMATE` per data question, without the report's text. Approving moves the run to `executing`; rejecting cancels it (`approval_rejected`). Before any step, the runner checks again that the latest approval is an approval, of this version, of exactly this plan, and otherwise fails `not_approved`. |
 | Waiting | `RunStore`, `agent/oversight.py` | A waiting run has no lease and can't be claimed, so it holds no worker, and no code in the runner moves it on: only a reply, a cancel or the expiry does, each conditional on the run still waiting, so of two at once one counts. After `AGENT_INPUT_TTL_SECONDS` it is cancelled (`input_expired`, `approval_expired`), by the worker's next poll or the API's next submission or reply. Time spent waiting doesn't count against `AGENT_MAX_RUN_SECONDS`; the run does count as one of the client's active runs. |
 | Limits | `agent/budget.py` | Steps, `ask_data` calls, tokens and wall-clock, from settings only (I-5). `GuardedProvider` checks cancellation, the lease and the budget **before every LLM call**, planner calls included, so a cancel stops a self-correction mid-step (I-7). Each tool also has its own timeout. The daily `SpendBudget` still applies, plus an active-runs cap per client. |
-| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, `agent.report`, the pipeline's `query.*` under them. `aibi.agent.runs{status}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens`, `.reports{narrative,reason}` (how often the prose falls back, and why), `.report.duration`, `.oversight{kind,outcome}` (what was asked, and how it ended). |
-| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers). Reports: every number resolves to a metric, golden Markdown files, and narrators that misbehave in each way above. An ambiguous objective must be asked about and the others must not, and rejected plans must leave no evidence (`make eval-agent-replay`, 100% in CI; live nightly). |
+| Retries | `core/retry.py`, `RunRunner`, `GuardedProvider` | When the model or a database is unavailable, the run waits and tries again, up to `AGENT_MAX_RETRIES` times (1, 2, 4, then 8 s at most, with jitter), on top of `LLM_MAX_RETRIES`. Each try checks the cancel, lease and budget again, and no wait goes past the deadline. Then it fails as `llm_unavailable` or `dependency_unavailable`. Refusals (`unsafe_sql`, `budget_exhausted`, `plan_invalid`) and a spent quota are never retried; `query_failed` goes to a re-plan. |
+| Telemetry | `core/metrics.py`, spans | `agent.run` (linked to the submitting request), `agent.plan`, `agent.step`, `agent.analyse`, `agent.report`, the pipeline's `query.*` under them. `aibi.agent.runs{status,code}`, `.runs.stuck`, `.runs.deleted{reason}`, `.retries{code}`, `.run.duration`, `.steps{tool,outcome}`, `.validations{check,outcome}`, `.run.tokens{task,type}`, `.run.cost`, `.reports{narrative,reason}` (how often the prose falls back, and why), `.report.duration`, `.oversight{kind,outcome}` (what was asked, and how it ended). |
+| Evaluation | `evals/agent_cases.toml`, `evals/agent_run.py` | Objectives run as real runs with recorded plans and SQL, scored on status, re-plans, limitation, each evidence's roles and rows, and findings (metric identity and value against the known answers). Reports: every number resolves to a metric, golden Markdown files, and narrators that misbehave in each way above. An ambiguous objective must be asked about and the others must not, and rejected plans must leave no evidence (`make eval-agent-replay`, 100% in CI). Nightly, live, with limits that fail the run and a comparison with the single-question pipeline ([`evals/README.md`](../evals/README.md#nightly)). |
 
 **Who approves.** An API key says which client is calling, not which
 person, so `decided_by` and `answered_by` are the client id, and whoever
@@ -280,6 +283,99 @@ therefore a check on the plan and its cost, not separation of duties. In
 the web app, where everyone shares one client, anyone signed in can
 approve any run. Naming the person, and deciding who may approve, needs
 the per-user identity and roles planned in the root `todos.md`.
+
+### Operating analysis runs
+
+**Why a run stopped.** Its `error` (code and message) and `/events` say so
+to the client. An operator has three views across clients, since
+`GET /runs?status=failed` only shows the caller's own:
+
+- the log line `Run <id> ended: failed (...)`, with the code;
+- `aibi.agent.runs{status,code}`, on the dashboard below;
+- `SELECT id, client_id, error_code, error_message FROM agent.runs WHERE
+  status = 'failed' ORDER BY finished_at DESC`, as the owner.
+
+There is no dead-letter queue: a failed run stays where it is, and is
+submitted again by its client.
+
+**Dashboard and alerts.** [`example/monitoring/`](../example/monitoring)
+has a Grafana dashboard and Prometheus alert rules, for metrics that reach
+Prometheus through its OTLP receiver. `aibi.agent.runs.stuck` counts
+unfinished runs nobody has worked on for `AGENT_STUCK_SECONDS`; waiting for
+a person doesn't count. The API and the worker both report it, so it still
+works with no worker up: take the `max`, not the sum.
+
+**Cost.** `usage.by_task` splits a run's tokens into `plan`, `sql` and
+`narrate`. With `LLM_PRICES` set, `usage.estimated_cost_usd` is computed at
+the prices of the moment; it is null if any model the run used has no
+price. It is an estimate: it knows nothing of cached-token discounts. What
+caps a run is tokens (`AGENT_MAX_RUN_TOKENS`), not money.
+
+**Retention.** Runs are kept forever unless `AGENT_RUN_RETENTION_DAYS` is
+set; the worker then deletes older ones, hourly, 100 at a time. A client
+can delete its own finished run. Either way the run goes whole, with its
+evidence rows and reports, and can't be restored. The **agent role** does
+this: it holds DELETE on `agent.runs` and nothing else. The rest follows by
+`ON DELETE CASCADE`, which Postgres runs as the tables' owner, and triggers
+refuse to delete an unfinished run, or part of any run, even for the owner.
+So that role can remove a finished run, but can't alter one. The audit log
+is not touched: which SQL ran, for whom and when, outlives the run. In
+`AGENT_EXECUTION=inline` (development) nothing is purged.
+
+**What logs and traces hold.** Ids, codes, counts and the SQL that ran. Not
+the objective, questions, answers, comments, prompts, result rows or model
+answers, unless `LOG_QUESTIONS=true` (which adds only the questions).
+Failed statements are logged without their parameters. The SQL is the
+exception to know about: a value someone typed can be in it, as in
+`WHERE name = '...'`.
+
+**Load.** `make load-test` runs the API and a worker against a throwaway
+Postgres and Redis, with a stub model that takes 1 s per call. On a
+developer laptop (2026-12-17), 20 runs from 4 clients, 3 questions each:
+
+| | Quiet | During the runs |
+| --- | --- | --- |
+| `GET /runs`, p95 | 22 ms | 27 ms |
+| `POST /query`, p95 (two model calls) | 2153 ms | 2126 ms |
+
+All 20 completed, in 25 s at the default concurrency of 4. Ten runs
+cancelled while ten others ran ended within 0.7 s, with no model call after
+the cancel. With 8 at a time and a pool of one connection (`DB_POOL_SIZE=1`,
+no overflow) the runs took 16 s and nothing else changed: a run holds a
+connection only while a query runs. The queries here are fast; slow ones
+will need a larger pool. Model time dominates, so raise
+`AGENT_WORKER_CONCURRENCY` first, up to the provider's rate limit.
+
+### Threat model
+
+An analysis run reads text that others wrote and gives it to a model, then
+acts on what the model says. We assume the model can be talked into
+anything, so nothing below relies on it behaving.
+
+| Attack | Through | What stops it |
+| --- | --- | --- |
+| Instructions hidden in text | The objective, answers, glossary, table and column comments, sampled values, result rows | All of it goes in tagged blocks that can't be closed from inside, with rules only in the system message (I-8). This lowers the odds; it is not the boundary. |
+| Reading what the client may not | SQL the model writes | Every query goes through `QueryPipeline`: the guard (allowed tables, redacted columns, one `SELECT`), the client's row filters, and a read-only role (I-1). |
+| Another client's data | "Use client_id=...", in text or in a plan | The client comes from the run's row, set from the API key; tools have no such argument (I-2). Reads of runs are scoped too: 404 (I-3). |
+| New abilities | A plan naming `run_sql` or `send_email` | The registry is closed and read-only, inputs are typed, and the plan is refused. |
+| Spending more | "Set the budget to ..." | Limits are settings, checked by code before each call (I-5). |
+| A false number in the report | A hijacked narrator | Numbers are placeholders that code fills from metrics, and metrics are recomputed from the evidence (I-6, I-9). |
+| Script in the report | Names in the data, the narrative | Escaped in every format; the HTML has a CSP, and the web app renders text only. |
+| Acting without consent | A plan changed after its approval | The runner compares the plan with the approved one before any step. |
+
+`tests/test_agent_injection.py` covers the first six rows and the
+narrator's markup. Half of it checks where hostile text ends up, and half
+has the model do what the attacker asks.
+
+What remains:
+
+- **The analysis can be steered.** Hostile text in the data can make the
+  model ask a different question or word the prose its way. The numbers stay
+  true to the data and the SQL is shown, but read a report on data that
+  outsiders can write with that in mind.
+- **Data goes to the model provider**: sampled values, evidence summaries
+  and, for `/query`, sample rows. Redact columns that must not leave.
+- **A key is a client, not a person.** See "Who approves" above.
 
 The decisions below (D-1 to D-13) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match
@@ -389,7 +485,9 @@ role and the INSERT-only audit role. Neither can hold run state.
 **Decision.** A role, `ai_bi_agent`, gets DML on `agent.*` and nothing
 on the business schema or `audit`. It has its own engine
 (`AGENT_DATABASE_URL`). The read-only role gets no access to `agent`, and
-startup checks verify both directions outside development. The role is
+startup checks verify both directions outside development. Since Phase 6
+it may also delete finished runs, whole ([Retention](#operating-analysis-runs)).
+The role is
 created by an idempotent psql script like the other two. The schema is
 the first one in the service that will evolve, so it is managed with
 **Alembic**, run as the owner (`make migrate`). The store is written in

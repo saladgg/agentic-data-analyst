@@ -150,9 +150,32 @@ with [`narrative_review.md`](narrative_review.md), never by a model.
 The cases use Postgres date functions, so they need a Postgres
 `EVAL_DATABASE_URL` (`make test-postgres` and CI run them);
 `tests/test_agent_evals.py` runs the same machinery on SQLite with a small
-portable cases file. The nightly workflow runs `make eval-agent` after the
-golden questions; it fails below 60% (`EVAL_AGENT_MIN_ACCURACY`) and
-uploads `eval-agent-report.json`.
+portable cases file.
+
+### Nightly
+
+The nightly workflow runs `make eval-agent` against the real model, after
+the golden questions, and uploads `eval-agent-report.json` (kept 90 days,
+with a `version`, the commit and the models). Its `summary` has, over all
+cases:
+
+| Field | Meaning |
+| ----- | ------- |
+| `task_success` | Cases that passed |
+| `finding_correctness` | Expected findings the runs had, with the right value |
+| `evidence_coverage` | Expected query results the runs had, in any order |
+| `report_coverage` | The worst report's share of numbers that come from metrics |
+| `replan_rate` | Re-plans per run |
+| `tokens_per_run`, `p50_seconds`, `p95_seconds` | What a run takes |
+
+It then asks every golden question again as an analysis run and compares
+accuracy, tokens and time with the single-question pipeline's report of the
+same night (`baseline`). A question counts as answered when some evidence
+has the reference query's rows.
+
+The run fails when a limit in [`thresholds.toml`](thresholds.toml) is
+missed. **Those limits are starting points**: there has been no live run to
+set them by yet.
 
 ## The planted story
 

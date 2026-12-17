@@ -4,6 +4,7 @@ RUN-9, VAL-1, HITL-1, HITL-2).
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +26,7 @@ from ai_bi_analytics.agent.models import (
     Run,
     RunEvent,
     RunStatus,
+    RunUsage,
     Step,
     StepStatus,
 )
@@ -70,11 +72,18 @@ class RunErrorOut(BaseModel):
     code: str = Field(
         description=(
             "budget_exhausted, deadline_exceeded, plan_invalid, tool_failed, "
-            "validation_failed, worker_lost, not_approved or internal. Of a "
+            "validation_failed, worker_lost, llm_unavailable, "
+            "dependency_unavailable, not_approved or internal. Of a "
             "cancelled run: input_expired, approval_expired or approval_rejected."
         )
     )
     message: str
+
+
+class TaskUsageOut(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    estimated_cost_usd: str | None
 
 
 class RunUsageOut(BaseModel):
@@ -82,6 +91,40 @@ class RunUsageOut(BaseModel):
     output_tokens: int
     ask_data_calls: int
     steps_completed: int
+    by_task: dict[str, TaskUsageOut] = Field(
+        description=(
+            "The tokens by what they were for: plan, sql or narrate. Empty for "
+            "runs from before this was recorded."
+        )
+    )
+    estimated_cost_usd: str | None = Field(
+        description=(
+            "From the server's price list, at the time; null when a model the "
+            "run used has no price in it."
+        )
+    )
+
+    @classmethod
+    def from_usage(cls, usage: RunUsage) -> "RunUsageOut":
+        return cls(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            ask_data_calls=usage.ask_data_calls,
+            steps_completed=usage.steps_completed,
+            by_task={
+                task: TaskUsageOut(
+                    input_tokens=spent.input_tokens,
+                    output_tokens=spent.output_tokens,
+                    estimated_cost_usd=_usd(spent.cost_usd),
+                )
+                for task, spent in usage.by_task.items()
+            },
+            estimated_cost_usd=_usd(usage.cost_usd),
+        )
+
+
+def _usd(cost: Decimal | None) -> str | None:
+    return None if cost is None else format(cost, ".6f")
 
 
 class PlanStepOut(BaseModel):
@@ -156,12 +199,7 @@ class RunResponse(BaseModel):
             error=RunErrorOut(code=run.error_code, message=run.error_message or "")
             if run.error_code
             else None,
-            usage=RunUsageOut(
-                input_tokens=run.usage.input_tokens,
-                output_tokens=run.usage.output_tokens,
-                ask_data_calls=run.usage.ask_data_calls,
-                steps_completed=run.usage.steps_completed,
-            ),
+            usage=RunUsageOut.from_usage(run.usage),
             plan=[PlanStepOut.from_step(s) for s in run.plan.steps]
             if run.plan
             else None,
