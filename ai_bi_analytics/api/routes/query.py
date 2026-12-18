@@ -8,6 +8,7 @@ from ai_bi_analytics.api.deps import (
     get_query_pipeline,
     rate_limited_client,
 )
+from ai_bi_analytics.api.operations import ask
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.security import Principal
 from ai_bi_analytics.schemas.errors import QUERY_ERROR_RESPONSES
@@ -31,21 +32,15 @@ def query_database(
     Answers a natural-language question: NL → SQL → guard → execute →
     explanation (see ``services/pipeline.py``).
     """
-    with audited(
+    return ask(
+        pipeline,
         audit,
         cfg,
+        db,
         client_id=principal.client_id,
+        request=payload,
         endpoint="query",
-        question=payload.question,
-    ) as record:
-        return pipeline.run(
-            payload.question,
-            db=db,
-            client_id=principal.client_id,
-            explain=payload.explain,
-            limit=payload.limit,
-            record=record,
-        )
+    )
 
 
 @router.post("/query/next", response_model=QueryResponse)

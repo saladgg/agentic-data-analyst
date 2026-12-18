@@ -9,8 +9,6 @@ client; another client's run is 404.
 """
 
 import uuid
-from datetime import UTC, datetime
-from enum import StrEnum
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
@@ -18,16 +16,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
 from ai_bi_analytics.agent.models import RunStatus
 from ai_bi_analytics.agent.report.models import Profile, Report
 from ai_bi_analytics.agent.report.phrases import plain, statement
-from ai_bi_analytics.agent.report.render import render_html, render_markdown
-from ai_bi_analytics.agent.service import (
-    AgentServices,
-    answer_run,
-    decide_approval,
-    generate_report,
-    submit_run,
-)
+from ai_bi_analytics.agent.service import AgentServices, generate_report
 from ai_bi_analytics.agent.service import cancel_run as cancel
 from ai_bi_analytics.agent.service import delete_run as delete
+from ai_bi_analytics.api import operations
 from ai_bi_analytics.api.deps import (
     get_agent,
     get_app_settings,
@@ -35,14 +27,13 @@ from ai_bi_analytics.api.deps import (
     rate_limited_client,
     verify_api_key,
 )
+from ai_bi_analytics.api.operations import ReportFormat
 from ai_bi_analytics.core.config import Settings
 from ai_bi_analytics.core.security import Principal
 from ai_bi_analytics.schemas.errors import RUN_ERROR_RESPONSES
 from ai_bi_analytics.schemas.runs import (
     AnalysisRequest,
     AnswersRequest,
-    ApprovalOut,
-    ClarificationOut,
     DecisionRequest,
     EventListResponse,
     EventOut,
@@ -105,23 +96,20 @@ def create_run(
     Queues an analysis and returns at once; poll ``GET /runs/{id}``. The
     client's daily token budget must not be used up already.
     """
-    budget.check(principal.client_id)
-    run, created = submit_run(
+    run, created = operations.start_analysis(
         agent,
         cfg,
+        budget,
         client_id=principal.client_id,
-        objective=payload.objective,
-        as_of=payload.as_of or datetime.now(UTC).date(),
-        plan_approval=payload.plan_approval,
+        request=payload,
+        schedule=background.add_task,
         idempotency_key=idempotency_key,
     )
     response.headers["Location"] = f"/api/v1/runs/{run.id}"
     if not created:
         response.status_code = 200
         response.headers["Idempotent-Replayed"] = "true"
-    elif cfg.agent_execution == "inline":
-        background.add_task(agent.worker.run_inline, run.id)
-    return RunResponse.from_run(run)
+    return run
 
 
 @router.get("/runs", response_model=RunListResponse)
@@ -152,7 +140,7 @@ def get_run(
     principal: Principal = Depends(verify_api_key),
     agent: AgentServices = Depends(get_agent),
 ) -> RunResponse:
-    return RunResponse.from_run(agent.store.get_run(principal.client_id, str(run_id)))
+    return operations.run_status(agent, principal.client_id, str(run_id))
 
 
 @router.get("/runs/{run_id}/steps", response_model=StepListResponse)
@@ -234,15 +222,9 @@ def list_findings(
     )
 
 
-class ReportFormat(StrEnum):
-    JSON = "json"
-    MARKDOWN = "markdown"
-    HTML = "html"
-
-
-RENDERERS = {
-    ReportFormat.MARKDOWN: (render_markdown, "text/markdown", "md"),
-    ReportFormat.HTML: (render_html, "text/html", "html"),
+MEDIA = {
+    ReportFormat.MARKDOWN: ("text/markdown", "md"),
+    ReportFormat.HTML: ("text/html", "html"),
 }
 
 
@@ -267,10 +249,11 @@ def get_report(
     The run's report, rendered from what is stored. 404 until the run has
     completed. Every run gets the ``analyst`` profile; POST makes others.
     """
-    report = agent.store.get_report(principal.client_id, str(run_id), profile)
+    report = operations.stored_report(agent, principal.client_id, str(run_id), profile)
     if format is ReportFormat.JSON:
         return report
-    render, media_type, extension = RENDERERS[format]
+    render = operations.RENDERERS[format]
+    media_type, extension = MEDIA[format]
     # A download, not a page: this origin's CSP blocks the page's charts,
     # and the file carries its own.
     filename = f"report-{run_id}-{profile}.{extension}"
@@ -326,12 +309,7 @@ def get_oversight(
     agent: AgentServices = Depends(get_agent),
 ) -> OversightResponse:
     """The questions and plans the run put to you, and your replies."""
-    asked = agent.store.get_clarification(principal.client_id, str(run_id))
-    approvals = agent.store.list_approvals(principal.client_id, str(run_id))
-    return OversightResponse(
-        clarification=ClarificationOut.from_clarification(asked) if asked else None,
-        approvals=[ApprovalOut.from_approval(a) for a in approvals],
-    )
+    return operations.oversight(agent, principal.client_id, str(run_id))
 
 
 @router.post("/runs/{run_id}/input", status_code=202, response_model=RunResponse)
@@ -347,15 +325,14 @@ def answer_questions(
     Answers a run in needs_input, which then plans with the answers. 409
     when it isn't waiting for them any more.
     """
-    run = answer_run(
+    return operations.answer(
         agent,
+        cfg,
         client_id=principal.client_id,
         run_id=str(run_id),
-        answers=payload.answers,
+        request=payload,
+        schedule=background.add_task,
     )
-    if cfg.agent_execution == "inline":
-        background.add_task(agent.worker.run_inline, run.id)
-    return RunResponse.from_run(run)
 
 
 @router.post(
@@ -377,17 +354,15 @@ def decide(
     exactly as shown, or rejects it, which cancels the run. Final either
     way: 409 once it is decided, expired or cancelled.
     """
-    run, _ = decide_approval(
+    return operations.decide(
         agent,
+        cfg,
         client_id=principal.client_id,
         run_id=str(run_id),
         approval_id=str(approval_id),
-        approve=payload.decision == "approve",
-        comment=payload.comment,
+        request=payload,
+        schedule=background.add_task,
     )
-    if cfg.agent_execution == "inline" and not run.is_terminal:
-        background.add_task(agent.worker.run_inline, run.id)
-    return RunResponse.from_run(run)
 
 
 @router.post("/runs/{run_id}/cancel", status_code=202, response_model=RunResponse)

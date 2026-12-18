@@ -122,6 +122,10 @@ agent_oversight = _meter.create_counter(
         "outcome (asked, answered, approved, rejected or expired)."
     ),
 )
+mcp_calls = _meter.create_counter(
+    "aibi.mcp.calls",
+    description="MCP tool calls, by tool and outcome (ok or an error code).",
+)
 agent_validations = _meter.create_counter(
     "aibi.agent.validations",
     description="Validation checks on runs' findings, by check and outcome.",
