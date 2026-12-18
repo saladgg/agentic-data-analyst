@@ -5,11 +5,12 @@ IDs match that file; evidence, file:line references and rationale live
 there. Ship order is phase order. Items within a phase are independent
 unless a dependency is noted.
 
-> **Status (2026-12-01):** **Phases 0–3 shipped** (v1.0.1, v1.1.0,
-> v1.2.0, v1.3.0). Phase 4 ships as two PRs, by decision: 4a (accuracy)
-> and 4b (controls). Phase 5 follows as one PR.
+> **Status (2026-12-18):** **Complete.** Phases 0–3 shipped in v1.0.1,
+> v1.1.0, v1.2.0 and v1.3.0; Phases 4 and 5 in v1.4.0, as one PR. Phase 4
+> was split in two by decision: 4a (accuracy) and 4b (controls). What
+> follows records how they were built.
 >
-> Phase 4a is on `feat/phase4a-accuracy`:
+> Phase 4a was built on `feat/phase4a-accuracy`:
 > - FEAT-8: an evaluation harness. 14 golden questions on a seeded shop,
 >   scored on results. CI runs them on recorded answers (must be 100%); a
 >   nightly workflow runs the real model and skips until an
@@ -19,7 +20,7 @@ unless a dependency is noted.
 > - FEAT-3: comments, foreign keys and low-cardinality values in the
 >   schema text, plus an optional glossary and examples file.
 >
-> Phases 4 and 5 ship together on `feat/phase5-platform`, as separate
+> Phases 4 and 5 shipped together from `feat/phase5-platform`, as separate
 > commits in one PR (by decision):
 > - **4a:** FEAT-8, FEAT-2, FEAT-3 (accuracy);
 > - **4b:** FEAT-1, FEAT-9, FEAT-4, FEAT-5 (controls);

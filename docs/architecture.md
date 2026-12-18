@@ -1,9 +1,8 @@
 # Architecture
 
 How a request flows through the service, where each piece lives, and the
-decisions behind the shape. The audit backlog in
-[`todos/01_general_audit_todos.md`](todos/01_general_audit_todos.md) has
-the history.
+decisions behind the shape. The backlogs in [`todos/`](todos/README.md)
+have the history: the general audit, then the agentic data analyst.
 
 ## Request path
 
@@ -28,6 +27,12 @@ POST /api/v1/query
        └─ query.explain       LLMClient            skipped when the request sets explain=false
 ```
 
+The same pipeline answers an MCP client's `ask_data` (`endpoint = 'mcp'`)
+and each data step of an analysis run (`endpoint = 'agent'`), through
+`api/operations.py` and the agent's `ask_data` tool respectively; the
+routes and the MCP tools differ only in how they authenticate and
+rate-limit the caller.
+
 Each stage is an OpenTelemetry span under the FastAPI request span.
 Typed errors (`core/errors.py`) and database/Redis exceptions bubble up to
 the handlers in `main.py`, which map them to client-safe JSON.
@@ -46,6 +51,10 @@ the handlers in `main.py`, which map them to client-safe JSON.
   assembled per request from `get_llm`, `get_schema_provider`,
   `get_result_cache` and the settings. Assembly is a handful of attribute
   reads; the pools behind them are shared.
+- **Operations** (`api/operations.py`): what a client can do (ask a
+  question, start or answer a run, read a report), independent of
+  transport. The HTTP routes and the MCP tools both call these; each
+  transport authenticates and rate-limits the caller itself.
 - **Tests** build the app with `create_app(settings, resources_factory=…)`
   to get SQLite, fakeredis and a fake LLM provider, and swap single pieces
   with `app.dependency_overrides`. Nothing patches import paths.
@@ -218,11 +227,12 @@ synchronous support.
 **Also added:** `explain: false` on the request skips the second LLM call,
 for callers that only need the rows.
 
-## Agent layer (in progress)
+## Agent layer
 
-Phases 1 to 6 are built: durable runs, planned by the model, executed
-through tools, with exact metrics, validated findings and a report, and
-two places where a run waits for a person. The design is in
+Phases 1 to 7 are built: durable runs, planned by the model, executed
+through tools, with exact metrics, validated findings and a report, two
+places where a run waits for a person, and an MCP server. Phase 8 is the
+rename and release. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -242,7 +252,7 @@ POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run 
    any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
 ```
 
-### What runs today (Phases 1 to 6)
+### What runs today (Phases 1 to 7)
 
 A run is planned by the model, checked by code, then executed step by
 step through read-only tools. A step that fails in a way another
@@ -255,6 +265,7 @@ it: it writes placeholders, and code fills them in.
 | Piece | Where | What it does |
 | --- | --- | --- |
 | Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`, `DELETE /runs/{id}` (a finished run, whole), `/oversight` (questions, approvals and the replies), `POST /input` (answers) and `POST /approvals/{aid}` (approve or reject). Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
+| MCP | `mcp_server/`, `api/operations.py` | `describe_scope`, `ask_data`, `start_analysis`, `get_run`, `answer_questions`, `decide_plan`, `get_report` (Markdown), each calling the operation its HTTP route calls. Over stdio (`python -m ai_bi_analytics.mcp_server`) as the client whose key is `MCP_API_KEY`; over stateless streamable HTTP at `/mcp` (`MCP_ENABLED`), each request authenticated by `x-api-key`. Rate-limited per tool call where the route is; errors are tool errors starting with the API's code. [`mcp.md`](mcp.md). |
 | State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings`, `reports`, `clarifications` and `approvals` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE, and DELETE unless the whole run goes. Clarifications and approvals change once, when they are answered or decided; a trigger refuses any later UPDATE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, and DELETE on `runs`. Checked at API and worker startup (I-4). |
 | Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. It also deletes runs past `AGENT_RUN_RETENTION_DAYS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
@@ -362,10 +373,13 @@ anything, so nothing below relies on it behaving.
 | A false number in the report | A hijacked narrator | Numbers are placeholders that code fills from metrics, and metrics are recomputed from the evidence (I-6, I-9). |
 | Script in the report | Names in the data, the narrative | Escaped in every format; the HTML has a CSP, and the web app renders text only. |
 | Acting without consent | A plan changed after its approval | The runner compares the plan with the approved one before any step. |
+| A hostile MCP caller | Tool arguments from a model that reads the data | The same checks as the API: the client comes from the key, no tool takes a client or SQL, arguments are bounded, and limits and the audit log apply. |
 
 `tests/test_agent_injection.py` covers the first six rows and the
 narrator's markup. Half of it checks where hostile text ends up, and half
-has the model do what the attacker asks.
+has the model do what the attacker asks. `tests/test_mcp.py` covers the
+last row: another client's run, invalid arguments, the rate limit and a
+spent budget, over the SDK's own client.
 
 What remains:
 
@@ -376,6 +390,9 @@ What remains:
 - **Data goes to the model provider**: sampled values, evidence summaries
   and, for `/query`, sample rows. Redact columns that must not leave.
 - **A key is a client, not a person.** See "Who approves" above.
+- **An MCP client's model reads the results.** Rows and reports go back to
+  a model that may act on them with other tools it has; text in the data
+  can try to steer it. This server limits only what it can do here.
 
 The decisions below (D-1 to D-13) were recorded before the code, so they
 could be reviewed first. Each one says when to revisit it. The IDs match
@@ -601,6 +618,14 @@ service functions the HTTP routes use: the same principal, budgets and
 audit rows. An MCP client is not planned. It would put remote, untrusted
 tool descriptions in front of the planner, and no analysis needs an
 external tool.
+
+**Status.** Done (Phase 7), in `mcp_server/`, with two more tools,
+`answer_questions` and `decide_plan`: a run can stop to ask, and without
+them an MCP client couldn't move it on. Over stdio it acts as the client
+whose key is `MCP_API_KEY`; over HTTP it is stateless, at `/mcp` in the API
+(`MCP_ENABLED`), with every request authenticated by `x-api-key`. A
+question asked over MCP is audited with `endpoint = 'mcp'`. How to connect,
+and what the tools promise: [`mcp.md`](mcp.md).
 
 **Revisit when** an analysis needs a specific external read-only source.
 
