@@ -350,6 +350,12 @@ class Settings(BaseSettings):
         default=14_400, ge=60, le=604_800, alias="AGENT_INPUT_TTL_SECONDS"
     )
 
+    # The MCP server (agent backlog MCP-1, D-12). Over HTTP it is mounted
+    # at /mcp and authenticates each request like the API; over stdio it
+    # acts as the client whose key MCP_API_KEY holds (the key, not its hash).
+    mcp_enabled: bool = Field(default=False, alias="MCP_ENABLED")
+    mcp_api_key: SecretStr | None = Field(default=None, alias="MCP_API_KEY")
+
     # SKIP_DOTENV=1 ignores a local .env, so the pre-push test hook sees the
     # same configuration as CI (which has no .env) instead of a developer's.
     # extra="ignore": .env is shared with docker compose (REDIS_PASSWORD),

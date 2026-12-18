@@ -661,8 +661,16 @@ def _agent_modules() -> list[Path]:
     ]
 
 
-@pytest.mark.parametrize("path", _agent_modules(), ids=lambda p: p.name)
+MCP = ROOT.parent / "mcp_server"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [*_agent_modules(), *sorted(MCP.glob("*.py"))],
+    ids=lambda p: f"{p.parent.name}/{p.name}",
+)
 def test_tools_and_planner_cannot_reach_the_database(path):
+    """Invariant I-1, for the agent's tools and planner and the MCP server."""
     tree = ast.parse(path.read_text())
     imported = set()
     for node in ast.walk(tree):
@@ -681,10 +689,13 @@ def test_tools_and_planner_cannot_reach_the_database(path):
         for forbidden in FORBIDDEN_MODULES
         if name == forbidden or name.startswith(forbidden + ".")
     }
-    # base.py may name the session type and translate driver errors.
+    # These may name the session type and translate driver errors; the
+    # MCP server also builds the engine's sessions (its stdio process).
     allowed = (
         {"sqlalchemy.exc", "sqlalchemy.orm", "ai_bi_analytics.db.errors"}
-        if path.name == "base.py"
+        if path.name == "base.py" or path.parent == MCP
         else set()
     )
+    if path.name == "__main__.py":
+        allowed.add("ai_bi_analytics.db.session")
     assert bad <= allowed, f"{path.name} imports {sorted(bad - allowed)}"

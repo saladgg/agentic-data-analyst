@@ -7,16 +7,11 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from ai_bi_analytics.api.deps import get_db, get_query_pipeline, verify_api_key
-from ai_bi_analytics.core.errors import UnsafeSQLError
+from ai_bi_analytics.api.operations import describe_scope
 from ai_bi_analytics.core.security import Principal
-from ai_bi_analytics.schemas.catalogue import (
-    CatalogueColumn,
-    CatalogueResponse,
-    CatalogueTable,
-)
+from ai_bi_analytics.schemas.catalogue import CatalogueResponse
 from ai_bi_analytics.schemas.errors import QUERY_ERROR_RESPONSES
 from ai_bi_analytics.services.pipeline import QueryPipeline
-from ai_bi_analytics.services.schema_loader import QueryScope
 
 router = APIRouter(
     tags=["query"],
@@ -35,33 +30,4 @@ def get_catalogue(
     it may not query is named. Not counted against the rate limit: the
     scope is cached in the process.
     """
-    scope = pipeline.scope(db, principal.client_id)
-    return CatalogueResponse(
-        tables=[
-            CatalogueTable(
-                name=name,
-                description=scope.table_comments.get(name),
-                columns=[
-                    CatalogueColumn(
-                        name=column,
-                        description=scope.column_comments.get(name, {}).get(column),
-                    )
-                    for column, _type in columns
-                ],
-            )
-            for name, columns in scope.columns.items()
-        ],
-        questions=[
-            example.question
-            for example in pipeline.context.examples
-            if _covered(example.sql, scope, pipeline)
-        ],
-    )
-
-
-def _covered(sql: str, scope: QueryScope, pipeline: QueryPipeline) -> bool:
-    try:
-        pipeline.guard.check(sql, scope)
-    except UnsafeSQLError:
-        return False
-    return True
+    return describe_scope(pipeline, db, principal.client_id)

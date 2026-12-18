@@ -45,6 +45,16 @@ def get_run_context() -> tuple[str | None, str | None]:
 
 
 @contextmanager
+def bind_request_id(request_id: str) -> Iterator[None]:
+    """For work that no HTTP request started, such as an MCP call over stdio."""
+    token = _request_id.set(request_id)
+    try:
+        yield
+    finally:
+        _request_id.reset(token)
+
+
+@contextmanager
 def bind_run(run_id: str, step_id: str | None = None) -> Iterator[None]:
     """Marks the code inside as part of a run (and step), for logs and audit."""
     tokens = (

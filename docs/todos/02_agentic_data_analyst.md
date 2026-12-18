@@ -226,7 +226,7 @@ on every LLM call until its deadline. Fixed in RELY-1.
 ## 5. Decisions
 
 The full text (context, options, decision, revisit trigger) lives in
-[`docs/architecture.md`](../architecture.md#agent-layer-in-progress), which
+[`docs/architecture.md`](../architecture.md#agent-layer), which
 is the single source. It was moved there in BASE-2.
 
 | ID | Decision |
@@ -274,7 +274,7 @@ ai_bi_analytics/
 │       ├── build.py     # findings + metrics → Report
 │       └── render/      # markdown.py, html.py (+ templates/)
 ├── api/routes/runs.py
-├── mcp/server.py        # Phase 7
+├── mcp_server/          # Phase 7 (named so it can't shadow the SDK's `mcp`)
 └── migrations/          # Alembic, agent schema only
 ```
 

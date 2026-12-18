@@ -7,7 +7,7 @@ and exposes the application instance used by ASGI servers.
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from anyio import to_thread
 from fastapi import Depends, FastAPI, Request, Response
@@ -19,7 +19,9 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 
+from ai_bi_analytics.api.deps import build_key_store
 from ai_bi_analytics.api.routes import catalogue, health, query, runs
 from ai_bi_analytics.core import metrics
 from ai_bi_analytics.core.config import Settings, get_settings
@@ -38,6 +40,9 @@ from ai_bi_analytics.core.telemetry import (
 )
 from ai_bi_analytics.db.errors import translate_db_error
 from ai_bi_analytics.db.session import assert_database_role_is_safe
+from ai_bi_analytics.mcp_server.http import PATH as MCP_PATH
+from ai_bi_analytics.mcp_server.http import McpEndpoint, request_principal, serving
+from ai_bi_analytics.mcp_server.server import build_mcp_server
 from ai_bi_analytics.resources import ResourcesFactory, build_resources
 
 logger = logging.getLogger(__name__)
@@ -62,7 +67,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The query route is synchronous and runs in this threadpool; see
         # docs/architecture.md for why, and how to size it.
         to_thread.current_default_thread_limiter().total_tokens = cfg.worker_threads
-        yield
+        async with AsyncExitStack() as stack:
+            if app.state.mcp is not None:
+                await stack.enter_async_context(serving(app.state.mcp))
+            yield
         flush_telemetry()
         logger.info("Shutting down %s", cfg.app_name)
     finally:
@@ -134,6 +142,9 @@ def create_app(
     # Outermost, so even that 500 carries the security headers.
     app.add_middleware(SecurityHeadersMiddleware, hsts_max_age=cfg.hsts_max_age)
 
+    app.state.mcp = None
+    if cfg.mcp_enabled:
+        mount_mcp(app, cfg)
     app.include_router(query.router, prefix=API_V1)
     app.include_router(catalogue.router, prefix=API_V1)
     # The unversioned paths keep working for existing clients, marked
@@ -195,6 +206,20 @@ HTTP_ERROR_CODES = {
     405: "method_not_allowed",
     429: "rate_limited",
 }
+
+
+def mount_mcp(app: FastAPI, cfg: Settings) -> None:
+    """The MCP server at /mcp (MCP_ENABLED; docs/mcp.md)."""
+    server = build_mcp_server(cfg, lambda: app.state.resources, request_principal)
+    app.state.mcp = server
+    # A plain route, not a mount: the SDK answers at exactly this path.
+    app.router.routes.append(
+        Route(
+            MCP_PATH,
+            McpEndpoint(server, build_key_store(cfg)),
+            methods=["GET", "POST", "DELETE"],
+        )
+    )
 
 
 def register_exception_handlers(app: FastAPI) -> None:

@@ -1,49 +1,61 @@
 # ==========================================================
-# AI BI Backend - Makefile
-# Modern Python Backend with uv
+# AI BI Analytics - Makefile
+# Developer commands, with uv (Python) and pnpm (web/)
 # ==========================================================
 
 .DEFAULT_GOAL := help
 
 .PHONY: help
 help:
-	@echo "Available commands:"
-	@echo "  make venv_setup     Create .venv with a uv-managed Python 3.14"
-	@echo "  make install        Install runtime dependencies"
-	@echo "  make install-dev    Install dev dependencies (tests, lint)"
-	@echo "  make install-test   Install runtime + test dependencies"
-	@echo "  make update         Upgrade locked dependency versions"
-	@echo "  make run_local      Run the API with auto-reload on :8000"
-	@echo "  make run_prod       Run the API without reload"
-	@echo "  make migrate        Upgrade the agent schema (AGENT_MIGRATION_DATABASE_URL)"
-	@echo "  make run_worker     Run the analysis-run worker (AGENT_ENABLED=true)"
-	@echo "  make format         Format code and apply lint fixes"
-	@echo "  make format-check   Check formatting without changing files (CI)"
-	@echo "  make lint           ruff + mypy"
-	@echo "  make test           Run tests (fails under 100% line+branch coverage)"
-	@echo "  make audit          Audit dependencies for known vulnerabilities"
-	@echo "  make check          Everything CI checks: format-check, lint, audit, test"
-	@echo "  make eval-replay    Golden questions with recorded answers (needs EVAL_DATABASE_URL)"
-	@echo "  make eval           Golden questions against the real model (also OPENAI_API_KEY)"
-	@echo "  make eval-agent-replay  Agent cases with recorded plans and SQL (Postgres)"
-	@echo "  make eval-agent     Agent cases against the real model"
-	@echo "  make web-install    Install the web app's dependencies (Node 24+, pnpm)"
-	@echo "  make web-dev        Run the web app on :3000 against the local API"
-	@echo "  make web-types      Regenerate the web app's API types after an API change"
-	@echo "  make web-check      Everything CI checks in web/: format, types, lint, tests, build"
-	@echo "  make web-e2e        Browser tests against the real API (Docker)"
-	@echo "  make hooks-install  Install pre-commit + pre-push hooks (once per clone)"
-	@echo "  make hooks-run      Run every hook (both stages) on all files"
-	@echo "  make test-postgres  Integration tests + eval replay on a throwaway Postgres (Docker)"
-	@echo "  make wheel-smoke    Build the wheel and import it from a clean venv"
-	@echo "  make docker-build   Build the API and web images"
-	@echo "  make docker-up      Run web + api + worker + postgres + redis (images as built)"
-	@echo "  make docker-up-dev  Same, with the source mounted and auto-reload"
-	@echo "  make docker-down    Stop the stack and delete its volumes"
-	@echo "  make build          Build the wheel and sdist into dist/"
+	@echo "Set up"
+	@echo "  make venv_setup         Create .venv with a uv-managed Python 3.14"
+	@echo "  make install            Install runtime dependencies"
+	@echo "  make install-dev        Install dev dependencies (tests, lint)"
+	@echo "  make install-test       Install runtime + test dependencies"
+	@echo "  make update             Upgrade locked dependency versions"
+	@echo "  make hooks-install      Install pre-commit + pre-push hooks (once per clone)"
 	@echo "  make api-key CLIENT=<id>  Generate a client API key + API_KEYS entry"
-	@echo "  make clean          Remove caches and build output"
-
+	@echo ""
+	@echo "Run"
+	@echo "  make run_local          Run the API with auto-reload on :8000"
+	@echo "  make run_prod           Run the API without reload"
+	@echo "  make migrate            Upgrade the agent schema (AGENT_MIGRATION_DATABASE_URL)"
+	@echo "  make run_worker         Run the analysis-run worker (AGENT_ENABLED=true)"
+	@echo "  make mcp-stdio          Run the MCP server over stdio (MCP_API_KEY; docs/mcp.md)"
+	@echo "  make web-dev API_KEY=<key>  Run the web app on :3000 against the local API"
+	@echo ""
+	@echo "Check"
+	@echo "  make format             Format code and apply lint fixes"
+	@echo "  make format-check       Check formatting without changing files (CI)"
+	@echo "  make lint               ruff + mypy"
+	@echo "  make test               Run tests (fails under 100% line+branch coverage)"
+	@echo "  make audit              Audit dependencies for known vulnerabilities"
+	@echo "  make check              CI's Python checks: format-check, lint, audit, test"
+	@echo "  make test-postgres      Integration tests + both eval replays on a throwaway Postgres (Docker)"
+	@echo "  make wheel-smoke        Build the wheel and import it from a clean venv"
+	@echo "  make hooks-run          Run every hook (both stages) on all files"
+	@echo "  make load-test          20 analysis runs against the API and a worker, stub model (Docker)"
+	@echo ""
+	@echo "Evaluate (evals/README.md; EVAL_DATABASE_URL)"
+	@echo "  make eval-replay        Golden questions with recorded answers"
+	@echo "  make eval               Golden questions against the real model (OPENAI_API_KEY)"
+	@echo "  make eval-agent-replay  Agent cases with recorded plans and SQL"
+	@echo "  make eval-agent         Agent cases against the real model, with thresholds"
+	@echo ""
+	@echo "Web app (web/README.md)"
+	@echo "  make web-install        Install the web app's dependencies (Node 24+, pnpm)"
+	@echo "  make web-types          Regenerate the web app's API types after an API change"
+	@echo "  make web-check          Everything CI checks in web/: format, types, lint, tests, build"
+	@echo "  make web-audit          Audit the web app's dependencies"
+	@echo "  make web-e2e            Browser tests against the real API (Docker)"
+	@echo ""
+	@echo "Docker and packaging"
+	@echo "  make docker-build       Build the API and web images"
+	@echo "  make docker-up          Run web + api + worker + postgres + redis (images as built)"
+	@echo "  make docker-up-dev      Same, with the source mounted and auto-reload"
+	@echo "  make docker-down        Stop the stack and delete its volumes"
+	@echo "  make build              Build the wheel and sdist into dist/"
+	@echo "  make clean              Remove caches and build output"
 
 # ----------------------------------------------------------
 # Dependency Management
@@ -185,6 +197,16 @@ migrate:
 
 run_worker:
 	uv run python -m ai_bi_analytics.agent.worker
+
+# ----------------------------------------------------------
+# MCP server (docs/mcp.md)
+# ----------------------------------------------------------
+# Over stdio, as the client whose key MCP_API_KEY holds. Over HTTP it is
+# part of the API (MCP_ENABLED=true).
+
+.PHONY: mcp-stdio
+mcp-stdio:
+	uv run python -m ai_bi_analytics.mcp_server
 
 # ----------------------------------------------------------
 # Web app (web/README.md)

@@ -145,6 +145,20 @@ def get_query_pipeline(
     )
 
 
+def build_query_pipeline(cfg: Settings, resources: Resources) -> QueryPipeline:
+    """What ``get_query_pipeline`` gives a route, outside a request."""
+    return get_query_pipeline(
+        cfg=cfg,
+        llm=resources.llm,
+        schema=resources.schema,
+        cache=ResultCache(resources.redis, cfg),
+        context=resources.context,
+        budget=SpendBudget(resources.redis, cfg),
+        cursors=resources.cursors,
+        access=resources.access,
+    )
+
+
 def build_key_store(cfg: Settings) -> ApiKeyStore:
     entries = [parse_api_key_entry(entry) for entry in cfg.api_keys]
     if cfg.api_key is not None and cfg.api_key.get_secret_value():

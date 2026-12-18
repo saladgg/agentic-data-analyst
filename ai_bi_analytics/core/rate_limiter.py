@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
+from typing import cast
 
 import redis
 from fastapi import HTTPException, Request, status
@@ -90,7 +91,7 @@ def check_rate_limit(
 
 
 def enforce_rate_limit(
-    request: Request,
+    request: Request | None,
     client: redis.Redis,
     cfg: Settings,
     identity: str | None = None,
@@ -99,6 +100,8 @@ def enforce_rate_limit(
     Records the request against the caller's window.
 
     Args:
+        request: The HTTP request, for its address when there is no
+            ``identity``. None outside HTTP (MCP over stdio).
         client: Redis holding the windows.
         cfg: Limits and the fail-open policy.
         identity: Bucket for an authenticated caller (e.g.
@@ -113,7 +116,7 @@ def enforce_rate_limit(
     try:
         result = check_rate_limit(
             client,
-            identity or client_identifier(request),
+            identity or client_identifier(cast(Request, request)),
             cfg.rate_limit_requests,
             cfg.rate_limit_window_seconds,
         )

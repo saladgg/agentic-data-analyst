@@ -7,14 +7,13 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-17):** Phases 0 to 4b released (v1.8.0), and
-> Phases 5 (human oversight) and 6 (operational maturity) done on
-> `feat/human-oversight`.
+> **Status (2026-12-18):** Phases 0 to 6 released (v1.9.0), and Phase 7
+> (the MCP server) done on `feat/mcp-server`.
 > **Three things need a funded OpenAI account** (design doc §9): BASE-1's
 > live-model numbers; any live evaluation of the planner and the narrator,
 > including the first human narrative review and whether a real model asks
 > when it should (HITL-1); and real values for EVAL-4's thresholds.
-> Phase 7 is next, starting with MCP-1. Supersedes the root-level
+> Phase 8 is next, starting with SHIP-1. Supersedes the root-level
 > `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
 >
 > **Every phase PR, in addition to its items:**
@@ -744,21 +743,36 @@ any run stopped. Cost per run is measured and capped.
 
 ## Phase 7 — MCP server 🟢 (M) → `feat(mcp): expose analysis over MCP`
 
-- [ ] **MCP-1 — Server.** (M) (D-12)
-  - [ ] The official Python MCP SDK. Tools: `describe_scope`, `ask_data`
-    (synchronous, a single question), `start_analysis`, `get_run`,
-    `get_report` (Markdown). Thin adapters over the same service
-    functions the HTTP routes call, with no logic of their own.
-  - [ ] Transports: stdio (local, API key from env) and streamable HTTP
-    mounted in the FastAPI app (`x-api-key`, the same `verify_api_key`
-    and rate limit).
-  - [ ] Every MCP call runs as the authenticated principal, with the same
-    budgets and audit rows (`endpoint = 'mcp'`).
-- [ ] **MCP-2 — Tests and docs.** (S)
-  - [ ] Integration test with the SDK's client over both transports.
-    Cross-client denial. A budget-exhausted error surfaced as an MCP error.
-  - [ ] `docs/mcp.md`: the Claude Desktop / Claude Code config snippet,
-    tool semantics, limits and the security assumptions.
+- [x] **MCP-1 — Server.** (M) (D-12)
+  - [x] The official Python MCP SDK (`mcp` 2.3). Tools: `describe_scope`,
+    `ask_data` (synchronous, a single question), `start_analysis`,
+    `get_run`, `get_report` (Markdown). They call `api/operations.py`,
+    which the HTTP routes now call too: the catalogue, the budget check
+    before a submission and running a reply inline moved there out of the
+    routes. **Deviations:** two more tools, `answer_questions` and
+    `decide_plan`, since a run can stop to ask and nothing else could move
+    it on; `get_run` shows what a waiting run asks. The package is
+    `mcp_server/`, as `mcp/` would shadow the SDK.
+  - [x] Transports: stdio (`MCP_API_KEY`, the key itself, checked against
+    `API_KEYS`) and streamable HTTP at `/mcp` in the API (`MCP_ENABLED`,
+    off by default). Over HTTP, every request is authenticated against the
+    same key store, stateless, with JSON responses. **Deviation:** the
+    rate limit counts tool calls, where the matching route counts, not
+    HTTP requests; MCP's handshake and tool listing would otherwise use up
+    the default 5 a minute.
+  - [x] Every MCP call runs as the authenticated client, with the same
+    budgets. A question asked with `ask_data` is audited as
+    `endpoint = 'mcp'`; a run's queries stay `'agent'`, with their run and
+    step, however the run was started.
+- [x] **MCP-2 — Tests and docs.** (S)
+  - [x] The SDK's client over HTTP (both protocol versions it speaks),
+    in-process as stdio would be, and a real stdio process against
+    Postgres. Another client's run is `run_not_found` from every tool; a
+    used-up budget is a `budget_exceeded` tool error.
+  - [x] `docs/mcp.md`: Claude Code (both transports, and `.mcp.json`),
+    Claude Desktop and compose set-ups, tool semantics, limits and the
+    security assumptions. **Not done:** connecting a real Claude Code or
+    Claude Desktop; the snippets follow their documented formats.
 
 **Exit:** an MCP client investigates the milestone question through the
 same controls, visible in the same audit log.
@@ -801,7 +815,7 @@ README.
 
 ## Next step
 
-Phase 7, starting with **MCP-1** (the server). As soon as the OpenAI
-account is funded, run `make eval` and `make eval-agent`, set
+Phase 8, positioning and the 2.0.0 release. As soon as the OpenAI account
+is funded, run `make eval` and `make eval-agent`, set
 `evals/thresholds.toml` by the results, and fill in the first narrative
 review.
