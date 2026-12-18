@@ -1,6 +1,42 @@
 # CHANGELOG
 
 
+## v1.10.0 (2026-12-18)
+
+### Features
+
+- **mcp**: Expose analysis over MCP (agentic data analyst phase 7)
+  ([#28](https://github.com/saladgg/ai-bi-analytics/pull/28),
+  [`a7c6f64`](https://github.com/saladgg/ai-bi-analytics/commit/a7c6f649ba98ebc9b1fe463203b57319c7e2ed08))
+
+* feat(mcp): expose analysis over MCP (agentic data analyst phase 7)
+
+MCP clients such as Claude Code and Claude Desktop can ask questions and run investigations as one
+  API client, through the same controls.
+
+- Tools (MCP-1): describe_scope, ask_data, start_analysis, get_run, answer_questions, decide_plan
+  and get_report (Markdown). Each calls the same operation as its HTTP route, now in
+  api/operations.py. - Transports: stdio (python -m ai_bi_analytics.mcp_server, acting as the client
+  whose key is MCP_API_KEY) and stateless streamable HTTP at /mcp in the API (MCP_ENABLED, off by
+  default), each request authenticated by x-api-key against the same key store. - The client's
+  scope, row filters, token budgets and active-run cap apply; the rate limit counts tool calls where
+  the route counts. Another client's run is run_not_found. Errors are tool errors that start with
+  the API's code. Questions are audited as endpoint 'mcp'. - Metric aibi.mcp.calls{tool,outcome}. -
+  Tests (MCP-2): the SDK's client over HTTP in both protocol versions and in-process; on Postgres,
+  the milestone question investigated over MCP into the same audit log, and a real stdio process.
+  The no-SQL import check (I-1) now covers mcp_server/. - docs/mcp.md: set-up for Claude Code,
+  Claude Desktop and compose, tool semantics, limits and security assumptions.
+
+* docs: bring the README, Makefile help and docs up to date through phase 7
+
+- README: analysis runs in the intro, overview, features and API usage; every setting in the
+  configuration table; the project layout, development commands, integration-test roles and roadmap
+  as they are. - Makefile: help grouped, with mcp-stdio, load-test and web-audit. -
+  docs/architecture.md: the agent layer through Phase 7, with the MCP server in the component table
+  and the threat model. - example/README.md: the fourth (agent) role and the files added since. -
+  The general audit's status stamp: complete, released in v1.4.0.
+
+
 ## v1.9.0 (2026-12-17)
 
 ### Features
