@@ -177,6 +177,25 @@ The run fails when a limit in [`thresholds.toml`](thresholds.toml) is
 missed. **Those limits are starting points**: there has been no live run to
 set them by yet.
 
+## Latest results
+
+As of 2026-12-18 (v2.0.0):
+
+| Run | Provider | Result |
+| --- | --- | --- |
+| Golden questions (`make eval-replay`) | recorded answers | 14/14 (100%), 16 model calls |
+| Analysis runs (`make eval-agent-replay`) | recorded plans and SQL | 20/20 (100%), 71 model calls; 6 reports in the model's words, 1 with a warning |
+| Golden questions, live (`make eval`) | real model | not run yet |
+| Analysis runs, live (`make eval-agent`) | real model | not run yet |
+
+The recorded runs say the pipeline, the runner, the checks and the scoring
+work: given these model answers, every case ends as it should. They say
+nothing about how often a real model gives such answers. The nightly
+workflow measures that, and has been skipping ("OPENAI_API_KEY secret not
+set") because there is no funded account. Once there is, its first report
+replaces the two "not run yet" rows, and its numbers set
+[`thresholds.toml`](thresholds.toml).
+
 ## The planted story
 
 The shop's 2025 orders are generated so multi-step analyses have known
