@@ -1,6 +1,76 @@
 # CHANGELOG
 
 
+## v2.0.0 (2026-12-19)
+
+### Features
+
+- Agentic-data-analyst (agentic data analyst phase 8)
+  ([#29](https://github.com/saladgg/ai-bi-analytics/pull/29),
+  [`d72743f`](https://github.com/saladgg/ai-bi-analytics/commit/d72743f555f05487453e63a063d8d7134445a049))
+
+* feat!: rename to agentic-data-analyst
+
+The product is an analyst now, not a single-question BI backend (D-11).
+
+- Distribution: agentic-data-analyst (pyproject.toml, uv.lock), and the version lookup that reads
+  it. - Default APP_NAME, so the OpenTelemetry service name and the MCP server's name:
+  agentic-data-analyst. - OpenAPI title: Agentic Data Analyst API. - Image names in the Makefile and
+  CI, the web package, and the monitoring examples. - docker-compose.yml has a fixed project name,
+  so volumes and networks no longer follow the checkout's directory name.
+
+The import package stays ai_bi_analytics; container, database and role names are unchanged.
+
+BREAKING CHANGE: the project is renamed agentic-data-analyst. Install it under the new distribution
+  name. Telemetry reports service.name agentic-data-analyst unless APP_NAME or OTEL_SERVICE_NAME is
+  set, so dashboards and alerts filtered on ai-bi-backend need updating. Compose now names its
+  project agentic-data-analyst: its volumes are new, so the first `make docker-up` starts with an
+  empty database (the old volumes remain under the old project until removed). The single-question
+  API of 1.x (/api/v1/query, /query/next, /catalogue) is unchanged.
+
+* feat: demo without a key, demo data and the recorded GIF
+
+- make demo: the web app and the real API on a throwaway Postgres, with the model's answers replayed
+  from the recordings. In demo mode an objective or question without a recording says so (an
+  objective completes with that limitation), explanations say none is recorded, and reports credit
+  "replayed answers", not a model. - make demo-data: loads the demo shop into the compose Postgres,
+  so `make docker-up` plus this reproduces the demo with a real key. .env.example now lists those
+  four tables in QUERYABLE_TABLES (it listed only products, so the demo couldn't be answered); a
+  test ties the two together. - make demo-gif: re-records docs/assets/demo.gif (464 KB) in a real
+  browser. - make help is grouped by purpose and lists every target; image names follow the rename.
+
+* fix(llm): a spent quota or a refused request isn't retried as an outage
+
+OpenAI now reports a spent balance as code credit_balance_exhausted (type insufficient_quota). The
+  client knew only two codes, so it retried the request, and a run retried again, before telling the
+  user to try again shortly.
+
+- A quota error is recognised by its type as well as its code. - The message says what helps: no
+  credit left (an operator adds some), a refused request (an operator checks the key and settings),
+  or, for what may pass, try again shortly. No account details.
+
+* docs: README rewrite, diagrams, eval results and cleanup (phase 8)
+
+- README: the problem and the demo first, then what it does (the milestone end to end), the
+  architecture, the security model (I-1 to I-9 in plain words), how to try it, API examples and
+  evaluation. - The single-question material moves to docs/query-api.md; every setting to
+  docs/configuration.md; running it, layout, commands, tests and releases to docs/development.md. -
+  docs/architecture.md: Mermaid diagrams of the request path, the run's states, the data-access
+  boundary and the report pipeline; tests/test_docs.py checks the state diagram against TRANSITIONS.
+  - evals/README.md: latest results, and that live-model numbers are not measured yet. - The root
+  agentic_data_analyst_todos.md draft is deleted; the backlog's Phase 8 ticked, with what isn't
+  done.
+
+### Breaking Changes
+
+- The project is renamed agentic-data-analyst. Install it under the new distribution name. Telemetry
+  reports service.name agentic-data-analyst unless APP_NAME or OTEL_SERVICE_NAME is set, so
+  dashboards and alerts filtered on ai-bi-backend need updating. Compose now names its project
+  agentic-data-analyst: its volumes are new, so the first `make docker-up` starts with an empty
+  database (the old volumes remain under the old project until removed). The single-question API of
+  1.x (/api/v1/query, /query/next, /catalogue) is unchanged.
+
+
 ## v1.10.0 (2026-12-18)
 
 ### Features
