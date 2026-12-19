@@ -29,7 +29,7 @@ services:
     # Same start command as the image (Dockerfile CMD), with the app factory.
     command: .venv/bin/uvicorn ai_bi_analytics.main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers --timeout-graceful-shutdown 20
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     env_file:
       - .env
     # Inside the compose network the API reaches Postgres and Redis by
@@ -55,7 +55,7 @@ services:
     build: web
     container_name: ai_bi_web
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
     environment:
       ENV: ${ENV:-development}
       API_BASE_URL: http://api:8000
@@ -134,7 +134,7 @@ services:
       APP_DB_AGENT_USER: ai_bi_agent
       APP_DB_AGENT_PASSWORD: agent_pwd
     ports:
-      - "127.0.0.1:5433:5432" # host 5433 → container 5432
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432" # host 5433 → container 5432
     volumes:
       - postgres_data:/var/lib/postgresql
       - ./example/initdb/10_readonly_role.sh:/docker-entrypoint-initdb.d/10_readonly_role.sh:ro
@@ -160,7 +160,7 @@ services:
     environment:
       REDISCLI_AUTH: *redis-password
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:

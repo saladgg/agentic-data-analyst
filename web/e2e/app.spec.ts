@@ -90,7 +90,9 @@ test("the milestone: a report whose figures can be traced", async ({ page }) => 
     "Percentage change in revenue for Uganda from 2025-07 to 2025-12",
   );
   await expect(trace).toContainText("-83.3333%");
-  await expect(trace).toContainText("The first 12 of 18 rows");
+  // The figure's own rows first: Uganda's, July's 5,190 to December's 865.
+  await expect(trace).toContainText("12 of 18 rows, Uganda's first");
+  await expect(trace.getByRole("row").nth(1)).toContainText("Uganda");
   await accessible(page);
   await page.keyboard.press("Escape");
   await expect(summary.getByRole("button", { name: "-83.3%" })).toBeFocused();
@@ -270,7 +272,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(
       page.getByRole("heading", { name: "Where this figure comes from" }),
     ).toBeInViewport();
-    await expect(page.getByText("The first 12 of 18 rows")).toBeAttached();
+    await expect(page.getByText("12 of 18 rows, Uganda's first")).toBeAttached();
     expect(await overflow()).toBeLessThanOrEqual(0);
     await accessible(page);
 
@@ -280,7 +282,8 @@ for (const scheme of ["light", "dark"] as const) {
       await page.keyboard.press("Escape");
       const last = page.getByRole("button", { name }).last();
       await last.click();
-      await expect(page.getByText("The first 12 of 18 rows")).toBeAttached();
+      // A figure's rows start with its segment's; a source's keep their order.
+      await expect(page.getByText(/12 of 18 rows/)).toBeAttached();
       const sheet = (await page.getByRole("complementary").boundingBox())!;
       const box = (await last.boundingBox())!;
       expect(box.y).toBeGreaterThanOrEqual(0);

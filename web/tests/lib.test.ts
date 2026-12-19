@@ -12,7 +12,7 @@ import { answerChart, inOrder, themed } from "@/lib/chart";
 import { dayText, timeLeft, timeText, today } from "@/lib/dates";
 import { derivation } from "@/lib/derivation";
 import { follow, progress } from "@/lib/runs";
-import { leadChart } from "@/lib/report";
+import { leadChart, segmentFirst } from "@/lib/report";
 import { cellText, chartColumns, columnsOf, type Row } from "@/lib/table";
 import { metric } from "./data";
 
@@ -381,5 +381,35 @@ describe("calls to the API", () => {
     answer.mockResolvedValueOnce(Response.json({ events: [], next_after: 4 }));
     expect(await follow("r", seen)).toBe(seen);
     expect(answer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a figure's rows", () => {
+  const rows = [
+    { country: "Kenya", m: 1 },
+    { country: "Uganda", m: 2 },
+    { country: null, m: 3 },
+    { country: "Uganda", m: 4 },
+  ];
+
+  it("come first, in their order", () => {
+    expect(segmentFirst(rows, "country", "Uganda")).toEqual({
+      rows: [rows[1], rows[3], rows[0], rows[2]],
+      matched: 2,
+    });
+  });
+
+  it("include the empty segment, named as the server names it", () => {
+    expect(segmentFirst(rows, "country", "(none)").rows[0]).toBe(rows[2]);
+  });
+
+  it("leave the order alone without a segment or a match", () => {
+    for (const [column, segment] of [
+      [undefined, "Uganda"],
+      ["country", null],
+      ["country", "Chad"],
+    ] as const) {
+      expect(segmentFirst(rows, column, segment)).toEqual({ rows, matched: 0 });
+    }
   });
 });
