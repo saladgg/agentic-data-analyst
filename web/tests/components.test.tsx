@@ -611,6 +611,45 @@ describe("the report", () => {
     expect(figure).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("puts the figure's own rows first", async () => {
+    replies["GET runs/ID/evidence/e1"] = {
+      ...evidence,
+      roles: { segment: "country" },
+      rows: ["Kenya", "Tanzania", "Uganda"].flatMap((country) =>
+        Array.from({ length: 6 }, (_, n) => ({ country, month: `2025-0${n + 7}` })),
+      ),
+    };
+    show(<ReportView runId={RUN_ID} />);
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "-83.3%" }))[0]!,
+    );
+    const trace = screen.getByRole("complementary");
+    expect(
+      await within(trace).findByText(/12 of 18 rows, Uganda's first/),
+    ).toBeVisible();
+    const cells = within(within(trace).getByRole("table")).getAllByRole("cell");
+    expect(cells[0]).toHaveTextContent("Uganda");
+  });
+
+  it("says what can be selected, and nothing when nothing can", async () => {
+    const words = reportOf("Words");
+    const sourcesOnly = JSON.parse(
+      JSON.stringify(words)
+        .replaceAll('"kind":"metric"', '"kind":"text"')
+        .replace(/"metric_id":"[^"]*"/g, '"metric_id":null'),
+    );
+    replies["GET runs/ID/report"] = sourcesOnly;
+    const { unmount } = show(<ReportView runId={RUN_ID} />);
+    const aside = await screen.findByRole("complementary");
+    expect(aside).toHaveTextContent("Select a source to see its query and rows.");
+    expect(aside).not.toHaveTextContent("underlined figure");
+    unmount();
+
+    replies["GET runs/ID/report"] = { ...words, sections: [] };
+    show(<ReportView runId={RUN_ID} />);
+    expect(await screen.findByRole("complementary")).not.toHaveTextContent("Select");
+  });
+
   it("opens a source, and says when one can't be read", async () => {
     show(<ReportView runId={RUN_ID} />);
     const [source] = await screen.findAllByRole("button", { name: "E1" });

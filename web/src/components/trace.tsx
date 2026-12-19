@@ -15,7 +15,7 @@ import { ResultRows, Sql } from "@/components/result-rows";
 import { api, type Metric, type Report } from "@/lib/api";
 import { timeText } from "@/lib/dates";
 import { derivation } from "@/lib/derivation";
-import { canTrace } from "@/lib/report";
+import { canTrace, segmentFirst, selectable } from "@/lib/report";
 import { cellText } from "@/lib/table";
 
 /**
@@ -31,6 +31,8 @@ export const TraceContext = createContext<{
 }>({ target: null, open: () => {} });
 
 const PANEL = "trace";
+const UNDERLINED =
+  "font-semibold text-plum underline decoration-dotted decoration-2 underline-offset-4";
 const ROWS = 12;
 
 /** A figure or a source in the report. ``quiet``: in a table of them. */
@@ -115,6 +117,7 @@ export function Trace({
     report.metadata.evidence.find((e) => e.id === id)?.label ?? "Source";
 
   if (target === null) {
+    const { figures, sources } = selectable(report);
     return (
       <aside
         id={PANEL}
@@ -122,13 +125,19 @@ export function Trace({
         className="hidden border-l border-line pl-6 lg:block"
       >
         <div className="sticky top-6 space-y-6">
-          <p className="text-muted">
-            Select any{" "}
-            <span className="font-semibold text-plum underline decoration-dotted decoration-2 underline-offset-4">
-              underlined figure
-            </span>{" "}
-            {canTrace(report) && "or a point in a chart "}to see where it comes from.
-          </p>
+          {figures ? (
+            <p className="text-muted">
+              Select any <span className={UNDERLINED}>underlined figure</span>{" "}
+              {canTrace(report) && "or a point in a chart "}to see where it comes from.
+            </p>
+          ) : (
+            sources && (
+              <p className="text-muted">
+                Select a <span className={UNDERLINED}>source</span> to see its query and
+                rows.
+              </p>
+            )
+          )}
           {children}
         </div>
       </aside>
@@ -167,7 +176,13 @@ export function Trace({
         </div>
       )}
       {evidence.map((id) => (
-        <EvidenceTrace key={id} runId={runId} id={id} label={label(id)} />
+        <EvidenceTrace
+          key={id}
+          runId={runId}
+          id={id}
+          label={label(id)}
+          segment={target.kind === "metric" ? metric?.segment : null}
+        />
       ))}
     </aside>
   );
@@ -189,14 +204,17 @@ function MetricTrace({ metric }: { metric: Metric }) {
   );
 }
 
+/** ``segment``: the figure's, whose rows come first. */
 function EvidenceTrace({
   runId,
   id,
   label,
+  segment,
 }: {
   runId: string;
   id: string;
   label: string;
+  segment?: string | null;
 }) {
   const evidence = useQuery({
     queryKey: ["evidence", runId, id],
@@ -214,7 +232,10 @@ function EvidenceTrace({
     executed_at,
     source,
     truncated,
+    roles,
   } = evidence.data;
+  const { rows: ordered, matched } = segmentFirst(rows, roles?.segment, segment);
+  const shown = Math.min(ROWS, rows.length);
   return (
     <div className="mt-5 space-y-3 border-t border-line pt-4">
       <h3 className="font-semibold">
@@ -225,11 +246,13 @@ function EvidenceTrace({
           Assumed: {a}
         </p>
       ))}
-      <ResultRows rows={rows.slice(0, ROWS)} caption={`Rows of ${label}`} />
+      <ResultRows rows={ordered.slice(0, ROWS)} caption={`Rows of ${label}`} />
       <p className="text-sm text-muted">
-        {row_count > ROWS
-          ? `The first ${ROWS} of ${cellText(row_count, "rows")} rows`
-          : `${row_count} rows`}
+        {matched > 0
+          ? `${shown} of ${cellText(row_count, "rows")} rows, ${segment}'s first`
+          : row_count > ROWS
+            ? `The first ${ROWS} of ${cellText(row_count, "rows")} rows`
+            : `${row_count} rows`}
         , read {timeText(executed_at)}
         {source === "cache" && " and stored"}.
         {truncated && " The query matched more than it may return."}
