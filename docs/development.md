@@ -33,10 +33,9 @@ Brings up the web app, the API with its worker, Postgres and Redis in one comman
 make docker-build
 make docker-up       # or: make docker-up-dev (source mounted, auto-reload)
 
-# In another shell, load sample data (connects as the owner role): the demo's
-# shop (customers, products, orders, order_items) or a products table
+# In another shell, load the demo shop (customers, products, orders,
+# order_items) as the owner role
 make demo-data
-uv run python example/gen_test_table_data.py
 
 make docker-down     # tear down (also removes named volumes)
 ```
@@ -75,9 +74,9 @@ make run_local        # uvicorn with --reload on :8000
 make migrate          # as the owner role
 make run_worker       # or AGENT_EXECUTION=inline in development
 
-# Optional — seed sample data (owner role) and launch the web app
+# Optional — load the demo shop (owner role) and launch the web app
 SEED_DATABASE_URL=postgresql+psycopg2://ai_bi_owner:owner_pwd@localhost:5432/ai_bi_db \
-  python example/gen_test_table_data.py
+  make demo-data
 make web-install
 make web-dev API_KEY=<your API_KEY>   # on :3000
 ```
@@ -88,10 +87,10 @@ Run `make help` for the full target list.
 
 ```
 agentic-data-analyst/
-├── ai_bi_analytics/              # Application package
+├── agentic_data_analyst/         # Application package
 │   ├── agent/                    # Analysis runs
 │   │   ├── store.py              # Run state (agent schema), leases, insert-only records
-│   │   ├── worker.py             # python -m ai_bi_analytics.agent.worker
+│   │   ├── worker.py             # python -m agentic_data_analyst.agent.worker
 │   │   ├── runner.py             # The state machine: plan, execute, analyse, report
 │   │   ├── planner.py            # Plan prompt + the checks a plan must pass
 │   │   ├── tools/                # describe_scope, ask_data (via QueryPipeline), compute
@@ -99,7 +98,7 @@ agentic-data-analyst/
 │   │   ├── validation.py         # Findings recomputed from the evidence
 │   │   ├── report/               # Report model, narrator, Markdown and HTML renderers
 │   │   ├── budget.py             # Per-run limits, checked before every LLM call
-│   │   ├── migrate.py            # python -m ai_bi_analytics.agent.migrate upgrade
+│   │   ├── migrate.py            # python -m agentic_data_analyst.agent.migrate upgrade
 │   │   └── migrations/           # Alembic, agent schema only
 │   ├── api/
 │   │   ├── deps.py               # Dependencies: settings, clients, auth, rate limit, pipeline
@@ -157,8 +156,7 @@ agentic-data-analyst/
 │   ├── access_policy.toml        # Example per-client access policy
 │   ├── monitoring/               # Grafana dashboard + alert rules for runs
 │   ├── initdb/                   # Compose Postgres first-start hooks (the three roles)
-│   ├── db_user_setup.py          # Owner + read-only roles on host Postgres
-│   └── gen_test_table_data.py    # Seed sample data (owner role)
+│   └── db_user_setup.py          # Owner + read-only roles on host Postgres
 ├── scripts/                      # CI and Make helpers: Postgres, e2e, load test, wheel smoke
 ├── tests/                        # pytest suite
 │   └── integration/              # Real-Postgres checks (opt-in; make test-postgres)

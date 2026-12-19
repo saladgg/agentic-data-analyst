@@ -3,7 +3,7 @@
 Two roles, deliberately separate (audit SEC-2):
 
 - an **owner** role (``DB_OWNER_USER``) that owns the database and is used
-  to create and seed tables (``example/gen_test_table_data.py``);
+  to create and seed tables (``make demo-data``);
 - a **read-only** role (``DB_READONLY_USER``) that the API connects as.
   It can only ``SELECT``, defaults to read-only transactions, and has a
   statement timeout (see ``example/readonly_role.sql``).

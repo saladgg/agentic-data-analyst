@@ -17,9 +17,6 @@ env/
 coverage.xml
 htmlcov/
 
-# Poetry
-.poetry/
-
 # Docker
 docker-compose.override.yml
 
@@ -43,8 +40,7 @@ build/
 dist/
 *.egg-info/
 
-# New
-app/gen_test_table_data.py
+# Local notes and the unit tests' SQLite file
 todos.md
 test.db
 
