@@ -1,5 +1,5 @@
 # ==========================================================
-# AI BI Analytics - Makefile
+# Agentic Data Analyst - Makefile
 # Developer commands, with uv (Python) and pnpm (web/)
 # ==========================================================
 
@@ -23,6 +23,9 @@ help:
 	@echo "  make run_worker         Run the analysis-run worker (AGENT_ENABLED=true)"
 	@echo "  make mcp-stdio          Run the MCP server over stdio (MCP_API_KEY; docs/mcp.md)"
 	@echo "  make web-dev API_KEY=<key>  Run the web app on :3000 against the local API"
+	@echo "  make demo               The demo on :3000 without an OpenAI key (recorded answers)"
+	@echo "  make demo-data          Load the demo shop into the compose Postgres (then a real key)"
+	@echo "  make demo-gif           Re-record docs/assets/demo.gif"
 	@echo ""
 	@echo "Check"
 	@echo "  make format             Format code and apply lint fixes"
@@ -199,6 +202,23 @@ run_worker:
 	uv run python -m ai_bi_analytics.agent.worker
 
 # ----------------------------------------------------------
+# Demo (README "Try it")
+# ----------------------------------------------------------
+
+.PHONY: demo demo-data demo-gif
+# Without a key: recorded model answers, a throwaway Postgres (Docker).
+demo:
+	scripts/demo.sh
+
+# With a key, after `make docker-up`: the shop data the demo asks about.
+demo-data:
+	uv run python scripts/demo_data.py
+
+# Re-record docs/assets/demo.gif (Docker, ffmpeg).
+demo-gif:
+	scripts/record-demo.sh
+
+# ----------------------------------------------------------
 # MCP server (docs/mcp.md)
 # ----------------------------------------------------------
 # Over stdio, as the client whose key MCP_API_KEY holds. Over HTTP it is
@@ -240,8 +260,8 @@ web-e2e:
 
 .PHONY: docker-build
 docker-build:
-	docker build -t ai-bi-backend .
-	docker build -t ai-bi-web web
+	docker build -t agentic-data-analyst .
+	docker build -t agentic-data-analyst-web web
 
 .PHONY: docker-up
 docker-up:
@@ -266,7 +286,7 @@ build:
 	uv build
 
 # Releases are automated (semantic-release on main after CI passes); see
-# README "Releases". There is no manual release target.
+# docs/development.md "Releases". There is no manual release target.
 
 
 # ----------------------------------------------------------
@@ -281,4 +301,4 @@ clean:
 		-o -name "*.egg-info" \) -exec rm -rf {} +
 	find . \( -path ./.venv -o -path ./web/node_modules \) -prune -o -type f -name "*.py[co]" -delete
 	rm -rf .coverage coverage.xml dist build test.db eval-report.json eval-agent-report.json
-	rm -rf web/.next web/coverage web/playwright-report web/test-results
+	rm -rf web/.next web/coverage web/playwright-report web/test-results web/demo-results

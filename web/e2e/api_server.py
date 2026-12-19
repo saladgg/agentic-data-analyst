@@ -25,6 +25,22 @@ API_KEY = "web-e2e-key"  # noqa: S105
 FAILS = "Plan something that can't be planned."
 SLOW = "Take long enough to be cancelled."
 
+# `make demo` (scripts/demo.sh) sets AIBI_DEMO: for people, not tests, so
+# what has no recording says so instead of failing like a broken model.
+DEMO = bool(os.environ.get("AIBI_DEMO"))
+NOT_RECORDED = (
+    "This demo replays recorded model answers and has none for this. Try the "
+    'recorded examples, or run it with an OpenAI key (README, "Try it").'
+)
+UNRECORDED_PLAN = {
+    "objective_restated": "Not one of the demo's recorded objectives.",
+    "period": {"from": None, "to": None},
+    "assumptions": [],
+    "limitation": NOT_RECORDED,
+    "questions": [],
+    "steps": [],
+}
+
 
 def configure(database_url: str) -> None:
     """Before anything reads the settings."""
@@ -45,9 +61,16 @@ def configure(database_url: str) -> None:
         AGENT_DATABASE_URL=database_url,
         AGENT_MAX_ACTIVE_RUNS_PER_CLIENT="20",
     )
+    if DEMO:
+        # What the report credits for its text.
+        for task in ("SQL", "EXPLAIN", "PLAN", "NARRATE"):
+            os.environ[f"LLM_{task}_MODEL"] = "replayed answers"
 
 
 def register() -> None:
+    import json
+    from types import SimpleNamespace
+
     from ai_bi_analytics.services.llm_client import (
         Completion,
         LLMUsage,
@@ -55,6 +78,16 @@ def register() -> None:
     )
     from evals.agent_run import AgentReplayProvider, load_agent_cases
     from evals.run import ReplayProvider, load_cases
+
+    unrecorded = SimpleNamespace(
+        plans=[json.dumps(UNRECORDED_PLAN)], narratives=[], sql={}
+    )
+    explanation = (
+        "This demo replays recorded model answers, and no explanation is "
+        "recorded: with a model, one would be written here."
+        if DEMO
+        else "Recorded: what the rows show."
+    )
 
     # The first case of an objective; later ones are its misbehaving twins.
     runs = {case.objective: case for case in reversed(load_agent_cases())}
@@ -74,11 +107,14 @@ def register() -> None:
             task = response_format.name if response_format else None
             prompt = kwargs["prompt"]
             if task is None:
-                return Completion("Recorded: what the rows show.", LLMUsage())
+                return Completion(explanation, LLMUsage())
             if task == "analysis_plan":
                 if SLOW in prompt:
                     time.sleep(4)
                 planned = next((c for o, c in runs.items() if o in prompt), None)
+                if planned is None and DEMO:
+                    self.run = AgentReplayProvider(unrecorded)  # type: ignore[arg-type]
+                    return self.run.complete(**kwargs)
                 if planned is None:
                     return Completion("not a plan", LLMUsage())
                 # A plan made with answers continues with the recording.
@@ -91,6 +127,14 @@ def register() -> None:
                 asked = self.asks.complete(**kwargs)
                 if "no recorded answer" not in asked.text:
                     return asked
+                if DEMO:
+                    run = self.run.complete(**kwargs) if self.run else None
+                    if run is not None and "no recorded answer" not in run.text:
+                        return run
+                    message = NOT_RECORDED.replace("'", "''")
+                    sql = f"SELECT '{message}' AS demo"
+                    answer = {"sql": sql, "tables_used": [], "assumptions": []}
+                    return Completion(json.dumps(answer), LLMUsage())
             assert self.run is not None  # noqa: S101
             return self.run.complete(**kwargs)
 
