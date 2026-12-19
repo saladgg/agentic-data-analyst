@@ -1,7 +1,7 @@
 # Prometheus alert rules for analysis runs (agent backlog RELY-3, RELY-5).
 # Starting points: set the thresholds and labels to fit your traffic.
 groups:
-  - name: ai-bi-analytics-agent
+  - name: agentic-data-analyst-runs
     rules:
       - alert: AnalysisRunsStuck
         # The API reports this too, so it also fires when no worker is up.

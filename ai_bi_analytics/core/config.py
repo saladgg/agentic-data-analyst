@@ -87,7 +87,7 @@ class Settings(BaseSettings):
         agent_* : Analysis runs (docs/architecture.md, "Agent layer").
     """
 
-    app_name: str = Field(default="ai-bi-backend", alias="APP_NAME")
+    app_name: str = Field(default="agentic-data-analyst", alias="APP_NAME")
     env: Environment = Field(default="development", alias="ENV")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     # None: JSON outside development, text in development (audit OPS-2).

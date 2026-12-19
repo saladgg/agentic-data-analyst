@@ -1,5 +1,5 @@
 """
-Application entry point for the AI-Powered Business Intelligence Backend.
+Application entry point for the Agentic Data Analyst API.
 
 This module initializes the FastAPI application, configures middleware,
 and exposes the application instance used by ASGI servers.
@@ -98,7 +98,7 @@ def create_app(
 
     docs = cfg.effective_docs_enabled
     app = FastAPI(
-        title="AI-Powered Business Intelligence Backend",
+        title="Agentic Data Analyst API",
         description=(
             "A production-grade backend service that enables "
             "natural-language querying over PostgreSQL with "

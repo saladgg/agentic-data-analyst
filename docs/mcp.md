@@ -50,7 +50,7 @@ Claude Code, from a checkout:
 
 ```sh
 claude mcp add data-analyst -e MCP_API_KEY=<the client's key> -- \
-  uv --directory /path/to/ai-bi-analytics run python -m ai_bi_analytics.mcp_server
+  uv --directory /path/to/agentic-data-analyst run python -m ai_bi_analytics.mcp_server
 ```
 
 Claude Desktop (`claude_desktop_config.json`; give `uv` by its full path):
@@ -61,7 +61,7 @@ Claude Desktop (`claude_desktop_config.json`; give `uv` by its full path):
     "data-analyst": {
       "command": "/usr/local/bin/uv",
       "args": [
-        "--directory", "/path/to/ai-bi-analytics",
+        "--directory", "/path/to/agentic-data-analyst",
         "run", "python", "-m", "ai_bi_analytics.mcp_server"
       ],
       "env": { "MCP_API_KEY": "<the client's key>" }

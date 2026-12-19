@@ -236,13 +236,13 @@ jobs:
             APK_CACHE_BUST=${{ steps.apk-cache-bust.outputs.date }}
           push: false
           load: true
-          tags: ai-bi-web:ci
+          tags: agentic-data-analyst-web:ci
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
       - name: Smoke test the image (healthy, non-root, refuses without sign-in)
         run: |
-          docker run -d --name smoke -e ENV=development -e API_KEY=ci-smoke-key ai-bi-web:ci
+          docker run -d --name smoke -e ENV=development -e API_KEY=ci-smoke-key agentic-data-analyst-web:ci
           status=starting
           for _ in $(seq 1 30); do
             status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
@@ -252,7 +252,7 @@ jobs:
           docker logs smoke
           [ "$status" = healthy ]
           [ "$(docker exec smoke id -u)" = "10001" ]
-          if timeout 30 docker run --rm -e ENV=production -e API_KEY=k ai-bi-web:ci > refused.txt 2>&1; then
+          if timeout 30 docker run --rm -e ENV=production -e API_KEY=k agentic-data-analyst-web:ci > refused.txt 2>&1; then
             echo "::error::The app started in production without sign-in."
             exit 1
           fi
@@ -262,7 +262,7 @@ jobs:
         # The same gate as the API's image, below.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ai-bi-web:ci
+          image-ref: agentic-data-analyst-web:ci
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -299,7 +299,7 @@ jobs:
           # push it. Load it so Trivy can scan it.
           push: false
           load: true
-          tags: ai-bi-analytics:ci
+          tags: agentic-data-analyst:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -309,7 +309,7 @@ jobs:
         run: |
           docker run -d --name smoke \
             -e API_KEY=ci-smoke-key -e DATABASE_URL=sqlite:////tmp/smoke.db \
-            ai-bi-analytics:ci
+            agentic-data-analyst:ci
           status=starting
           for _ in $(seq 1 30); do
             status=$(docker inspect -f '{{.State.Health.Status}}' smoke)
@@ -327,7 +327,7 @@ jobs:
         # covers the repo; vendored packages only yield false positives).
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ai-bi-analytics:ci
+          image-ref: agentic-data-analyst:ci
           format: table
           exit-code: "1"
           ignore-unfixed: true
