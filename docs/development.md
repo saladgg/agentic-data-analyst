@@ -44,7 +44,7 @@ make docker-down     # tear down (also removes named volumes)
 The stack is self-contained:
 
 - The API reaches Postgres (as the read-only role) and Redis by service name, so `.env` only needs your API keys and LLM settings.
-- Every port is bound to `127.0.0.1`.
+- Every port is bound to `127.0.0.1`: 8000 (API), 3000 (web), 5433 (Postgres) and 6379 (Redis). If one is taken, for example by a Redis already running on the machine, set `API_HOST_PORT`, `WEB_HOST_PORT`, `POSTGRES_HOST_PORT` or `REDIS_HOST_PORT` in `.env`, and change the matching URL there (`REDIS_URL`, or `SEED_DATABASE_URL` for `make demo-data`) for anything run on the host.
 - The web app uses `API_KEY`, or `WEB_API_KEY` if you only set `API_KEYS`.
 - Redis requires a password (`REDIS_PASSWORD`, default `redis_dev_pwd`).
 - The API starts only once Postgres and Redis report healthy.
