@@ -1,13 +1,38 @@
 # CHANGELOG
 
 
+## v2.1.0 (2026-12-19)
+
+### Features
+
+- Trace a figure to its own rows, and configurable compose ports
+  ([#31](https://github.com/saladgg/agentic-data-analyst/pull/31),
+  [`5f697ff`](https://github.com/saladgg/agentic-data-analyst/commit/5f697ff02e855cd83fd6de129b47a888feb3aa4e))
+
+* fix(web): a figure's trace starts with its own rows, and the report hint says only what can be
+  selected
+
+- The trace panel showed a source's first 12 rows, so for Uganda's -83.3% it showed Kenya's. A
+  figure's rows now come first: those of its segment (the source's segment column, from its roles),
+  then the rest, and the caption says so ("12 of 18 rows, Uganda's first"). A source opened directly
+  keeps its order. - A report with no figures said "Select any underlined figure". The hint now
+  names figures (and chart points) when there are some, else sources when there are some, else
+  nothing.
+
+* feat(compose): the host ports `make docker-up` publishes can be changed
+
+API_HOST_PORT, WEB_HOST_PORT, POSTGRES_HOST_PORT and REDIS_HOST_PORT, set in .env, move what compose
+  publishes on 127.0.0.1; the defaults are unchanged (8000, 3000, 5433, 6379). A machine already
+  running Redis on 6379 couldn't start the stack.
+
+
 ## v2.0.0 (2026-12-19)
 
 ### Features
 
 - Agentic-data-analyst (agentic data analyst phase 8)
-  ([#29](https://github.com/saladgg/ai-bi-analytics/pull/29),
-  [`d72743f`](https://github.com/saladgg/ai-bi-analytics/commit/d72743f555f05487453e63a063d8d7134445a049))
+  ([#29](https://github.com/saladgg/agentic-data-analyst/pull/29),
+  [`d72743f`](https://github.com/saladgg/agentic-data-analyst/commit/d72743f555f05487453e63a063d8d7134445a049))
 
 * feat!: rename to agentic-data-analyst
 
@@ -76,8 +101,8 @@ OpenAI now reports a spent balance as code credit_balance_exhausted (type insuff
 ### Features
 
 - **mcp**: Expose analysis over MCP (agentic data analyst phase 7)
-  ([#28](https://github.com/saladgg/ai-bi-analytics/pull/28),
-  [`a7c6f64`](https://github.com/saladgg/ai-bi-analytics/commit/a7c6f649ba98ebc9b1fe463203b57319c7e2ed08))
+  ([#28](https://github.com/saladgg/agentic-data-analyst/pull/28),
+  [`a7c6f64`](https://github.com/saladgg/agentic-data-analyst/commit/a7c6f649ba98ebc9b1fe463203b57319c7e2ed08))
 
 * feat(mcp): expose analysis over MCP (agentic data analyst phase 7)
 
@@ -112,8 +137,8 @@ MCP clients such as Claude Code and Claude Desktop can ask questions and run inv
 ### Features
 
 - **agent**: Human oversight and operational maturity (agentic data analyst phases 5–6)
-  ([#26](https://github.com/saladgg/ai-bi-analytics/pull/26),
-  [`87caca5`](https://github.com/saladgg/ai-bi-analytics/commit/87caca51521498fd594983d45f220c764cdc6257))
+  ([#26](https://github.com/saladgg/agentic-data-analyst/pull/26),
+  [`87caca5`](https://github.com/saladgg/agentic-data-analyst/commit/87caca51521498fd594983d45f220c764cdc6257))
 
 * feat(agent): clarification and approvals (agentic data analyst phase 5)
 
@@ -147,8 +172,8 @@ An analysis run can stop and wait for a person, in two places.
 ### Features
 
 - **web**: A Next.js web app that replaces Streamlit (agentic data analyst phase 4b)
-  ([#24](https://github.com/saladgg/ai-bi-analytics/pull/24),
-  [`ca0f456`](https://github.com/saladgg/ai-bi-analytics/commit/ca0f4565b8744d4d6facd402decf3ed3426fe39d))
+  ([#24](https://github.com/saladgg/agentic-data-analyst/pull/24),
+  [`ca0f456`](https://github.com/saladgg/agentic-data-analyst/commit/ca0f4565b8744d4d6facd402decf3ed3426fe39d))
 
 Ask questions, run investigations, and follow any figure in a report back to its query and rows. The
   API stays the only backend.
@@ -172,8 +197,8 @@ Ask questions, run investigations, and follow any figure in a report back to its
 ### Features
 
 - **agent**: Exact metrics and evidence-backed reports (agentic data analyst phases 3–4)
-  ([#23](https://github.com/saladgg/ai-bi-analytics/pull/23),
-  [`2f6edff`](https://github.com/saladgg/ai-bi-analytics/commit/2f6edff53f5449323fe5983d162c7beed189d5ba))
+  ([#23](https://github.com/saladgg/agentic-data-analyst/pull/23),
+  [`2f6edff`](https://github.com/saladgg/agentic-data-analyst/commit/2f6edff53f5449323fe5983d162c7beed189d5ba))
 
 * feat(agent): exact metrics and validated findings (agentic data analyst phase 3)
 
@@ -213,8 +238,8 @@ A completed run now has a report in which every number comes from a stored metri
 ### Features
 
 - **agent**: Planned multi-step investigations (agentic data analyst phase 2)
-  ([#22](https://github.com/saladgg/ai-bi-analytics/pull/22),
-  [`e791ffc`](https://github.com/saladgg/ai-bi-analytics/commit/e791ffc2ee2b775347f48823676378ad978e8eef))
+  ([#22](https://github.com/saladgg/agentic-data-analyst/pull/22),
+  [`e791ffc`](https://github.com/saladgg/agentic-data-analyst/commit/e791ffc2ee2b775347f48823676378ad978e8eef))
 
 * ci: run the checks on PRs only; gate releases on the merged PR's checks
 
@@ -258,8 +283,8 @@ A run is now planned by the model, checked by code and executed through read-onl
 ### Features
 
 - **agent**: Durable analysis runs (agentic data analyst phases 0–1)
-  ([#20](https://github.com/saladgg/ai-bi-analytics/pull/20),
-  [`e6b0e4e`](https://github.com/saladgg/ai-bi-analytics/commit/e6b0e4e6f46113e001294c4fd8d003bf8e3d6966))
+  ([#20](https://github.com/saladgg/agentic-data-analyst/pull/20),
+  [`e6b0e4e`](https://github.com/saladgg/agentic-data-analyst/commit/e6b0e4e6f46113e001294c4fd8d003bf8e3d6966))
 
 * docs: agentic data analyst design, backlog and decisions (phase 0)
 
@@ -319,8 +344,8 @@ POST /api/v1/runs (202 + Location, Idempotency-Key), GET /runs, /runs/{id}, /ste
 ### Features
 
 - Evaluation harness, controls, API hygiene and per-client scoping (audit phases 4–5)
-  ([#15](https://github.com/saladgg/ai-bi-analytics/pull/15),
-  [`ab4f9c3`](https://github.com/saladgg/ai-bi-analytics/commit/ab4f9c3adb6ba5828201ace44729c959dabb9a8d))
+  ([#15](https://github.com/saladgg/agentic-data-analyst/pull/15),
+  [`ab4f9c3`](https://github.com/saladgg/agentic-data-analyst/commit/ab4f9c3adb6ba5828201ace44729c959dabb9a8d))
 
 * feat(llm): self-correction and semantic context for SQL generation
 
@@ -464,8 +489,8 @@ Audit FEAT-7.
 ### Features
 
 - **api**: Query pipeline with injected clients, structured LLM output and a schema cache
-  ([#12](https://github.com/saladgg/ai-bi-analytics/pull/12),
-  [`22c28ba`](https://github.com/saladgg/ai-bi-analytics/commit/22c28ba56c9d8102ef05d84a148995cbe706b51b))
+  ([#12](https://github.com/saladgg/agentic-data-analyst/pull/12),
+  [`22c28ba`](https://github.com/saladgg/agentic-data-analyst/commit/22c28ba56c9d8102ef05d84a148995cbe706b51b))
 
 * feat(api): query pipeline with injected clients, structured LLM output and a schema cache
 
@@ -534,8 +559,8 @@ Tests load .env.example itself and a .env with those extras.
 ### Features
 
 - **ops**: Health checks, OTLP observability, cache resilience and a hardened container
-  ([#11](https://github.com/saladgg/ai-bi-analytics/pull/11),
-  [`e98c6c8`](https://github.com/saladgg/ai-bi-analytics/commit/e98c6c8ca9b6df05d06511c36398277951774e81))
+  ([#11](https://github.com/saladgg/agentic-data-analyst/pull/11),
+  [`e98c6c8`](https://github.com/saladgg/agentic-data-analyst/commit/e98c6c8ca9b6df05d06511c36398277951774e81))
 
 * docs(audit): mark ARCH-4 done and split CQ-2 into done and open parts
 
@@ -641,8 +666,8 @@ The backlog status stamp, the docs/todos index and the README roadmap now reflec
 ### Features
 
 - **security**: Harden the request path, add per-client API keys and CI/local gates
-  ([#7](https://github.com/saladgg/ai-bi-analytics/pull/7),
-  [`e14ca72`](https://github.com/saladgg/ai-bi-analytics/commit/e14ca72c6e34d2caf01e122d9d9c77feba838c1e))
+  ([#7](https://github.com/saladgg/agentic-data-analyst/pull/7),
+  [`e14ca72`](https://github.com/saladgg/agentic-data-analyst/commit/e14ca72c6e34d2caf01e122d9d9c77feba838c1e))
 
 * chore(license): license the project under MIT
 
@@ -838,7 +863,7 @@ Verified in a scratch clone: a commit with unformatted code and a private key is
 ### Chores
 
 - **BE-2036**: Rename setup_scripts to example and refresh quick-start docs
-  ([`26ce93a`](https://github.com/saladgg/ai-bi-analytics/commit/26ce93aa075d3e223bc00a32433fdc400c733e82))
+  ([`26ce93a`](https://github.com/saladgg/agentic-data-analyst/commit/26ce93aa075d3e223bc00a32433fdc400c733e82))
 
 - Move setup_scripts/{db_user_setup,gen_test_table_data}.py under example/ and rewrite the example
   README with separate Docker vs host-Postgres flows, prerequisites, and a verification snippet. -
@@ -848,7 +873,7 @@ Verified in a scratch clone: a commit with unformatted code and a private key is
   on a custom PAT.
 
 - **DE-1032**: Refresh README and modernize FastAPI/Pydantic v2 idioms
-  ([`8b090da`](https://github.com/saladgg/ai-bi-analytics/commit/8b090da7b2d7b40aa01d7c3c10fdb104caa8211a))
+  ([`8b090da`](https://github.com/saladgg/agentic-data-analyst/commit/8b090da7b2d7b40aa01d7c3c10fdb104caa8211a))
 
 - Rewrite README to match the real ai_bi_analytics/ package layout, fix quickstart commands and API
   path, and add Releases, frontend, and ToC sections - Replace deprecated @app.on_event("startup")
@@ -858,8 +883,8 @@ Verified in a scratch clone: a commit with unformatted code and a private key is
 ### Refactoring
 
 - **audit**: Add general audit findings and phased backlog
-  ([#6](https://github.com/saladgg/ai-bi-analytics/pull/6),
-  [`38b72dd`](https://github.com/saladgg/ai-bi-analytics/commit/38b72dd76b2fd33fe06b700e689966f9f446c52f))
+  ([#6](https://github.com/saladgg/agentic-data-analyst/pull/6),
+  [`38b72dd`](https://github.com/saladgg/agentic-data-analyst/commit/38b72dd76b2fd33fe06b700e689966f9f446c52f))
 
 * docs(audit): add general audit findings and phased backlog
 
@@ -987,35 +1012,35 @@ README explains the CI-gated release flow and the 100% coverage gate. The 01 bac
 ### Bug Fixes
 
 - **BE-2034**: Fix semantic release failure
-  ([`9061f69`](https://github.com/saladgg/ai-bi-analytics/commit/9061f69e26c757caf2b0263aaea4b0d21ae606be))
+  ([`9061f69`](https://github.com/saladgg/agentic-data-analyst/commit/9061f69e26c757caf2b0263aaea4b0d21ae606be))
 
 - **DT-2025**: Ensure make install* runs against active venv
-  ([`15ec9af`](https://github.com/saladgg/ai-bi-analytics/commit/15ec9af11572328481366481823883ef73bd953c))
+  ([`15ec9af`](https://github.com/saladgg/agentic-data-analyst/commit/15ec9af11572328481366481823883ef73bd953c))
 
 ### Chores
 
 - Improve documentation
-  ([`dc2931e`](https://github.com/saladgg/ai-bi-analytics/commit/dc2931e975d7ef775682d273c2e64d898d02a59c))
+  ([`dc2931e`](https://github.com/saladgg/agentic-data-analyst/commit/dc2931e975d7ef775682d273c2e64d898d02a59c))
 
 - Improve project documentation
-  ([`14cb025`](https://github.com/saladgg/ai-bi-analytics/commit/14cb0259111997af3c8f067b8936f0ef19f514c2))
+  ([`14cb025`](https://github.com/saladgg/agentic-data-analyst/commit/14cb0259111997af3c8f067b8936f0ef19f514c2))
 
 ### Documentation
 
 - **DT-2026**: Improve technical documentation.
-  ([`9a7831e`](https://github.com/saladgg/ai-bi-analytics/commit/9a7831ef678b58059471b7337c20bb9b68a78e76))
+  ([`9a7831e`](https://github.com/saladgg/agentic-data-analyst/commit/9a7831ef678b58059471b7337c20bb9b68a78e76))
 
 ### Features
 
 - Add initial versioning support and expand Makefile helpers
-  ([`2c41210`](https://github.com/saladgg/ai-bi-analytics/commit/2c41210bd8e7ae4850c1d2fa4362a5f612fb3fef))
+  ([`2c41210`](https://github.com/saladgg/agentic-data-analyst/commit/2c41210bd8e7ae4850c1d2fa4362a5f612fb3fef))
 
 - add mypy type checker integration - update ruff configuration (enable more rules, adjust line
   length, etc.) - improve natural language → SQL prompt for better accuracy and robustness -
   introduce basic version bumping helpers in Makefile
 
 - Add rate limiting, caching layer, and dynamic schema introspection
-  ([`0499eb9`](https://github.com/saladgg/ai-bi-analytics/commit/0499eb9d1a9dbb7590b47c480b4a6cfcff49881e))
+  ([`0499eb9`](https://github.com/saladgg/agentic-data-analyst/commit/0499eb9d1a9dbb7590b47c480b4a6cfcff49881e))
 
 - Implemented SlowAPI-based request rate limiting (5 req/min) - Added TTL-based in-memory caching to
   reduce repeated LLM calls - Introduced dynamic SQL schema introspection via SQLAlchemy inspector -
@@ -1025,7 +1050,7 @@ README explains the CI-gated release flow and the 100% coverage gate. The 01 bac
 Enhances system robustness, cost control, and production readiness.
 
 - Migrate to Redis-backed rate limiting and distributed caching
-  ([`d734a7a`](https://github.com/saladgg/ai-bi-analytics/commit/d734a7a823171c5adf945500184217cf799c8d6c))
+  ([`d734a7a`](https://github.com/saladgg/agentic-data-analyst/commit/d734a7a823171c5adf945500184217cf799c8d6c))
 
 - Removed in-memory SlowAPI rate limiting - Implemented Redis fixed-window rate limiter - Replaced
   TTLCache with Redis-based response caching - Extended Docker Compose with Redis service - Improved
@@ -1034,7 +1059,7 @@ Enhances system robustness, cost control, and production readiness.
 Enhances production readiness and distributed system capability.
 
 - **backend**: Initialize AI-powered BI backend architecture with uv, CI, and Docker support
-  ([`3e5a1a8`](https://github.com/saladgg/ai-bi-analytics/commit/3e5a1a891c00ea0c3b416a21a04b82f9bedadfb8))
+  ([`3e5a1a8`](https://github.com/saladgg/agentic-data-analyst/commit/3e5a1a891c00ea0c3b416a21a04b82f9bedadfb8))
 
 - scaffold FastAPI application with modular structure - implement AI service layer for LLM-powered
   query analysis - integrate SQLAlchemy with PostgreSQL - configure uv-based dependency management
@@ -1044,11 +1069,11 @@ Enhances production readiness and distributed system capability.
   practices
 
 - **BE-2033**: Add semantic release pipeline based on python semantic release (PSR) package
-  ([#5](https://github.com/saladgg/ai-bi-analytics/pull/5),
-  [`f0283fa`](https://github.com/saladgg/ai-bi-analytics/commit/f0283fa63916dff0fe17cd98344ab5c94cc60808))
+  ([#5](https://github.com/saladgg/agentic-data-analyst/pull/5),
+  [`f0283fa`](https://github.com/saladgg/agentic-data-analyst/commit/f0283fa63916dff0fe17cd98344ab5c94cc60808))
 
 - **core**: Bootstrap production-ready AI BI backend with clean architecture and modern tooling
-  ([`7828b26`](https://github.com/saladgg/ai-bi-analytics/commit/7828b26c009df83415cc899d56350f525ee72764))
+  ([`7828b26`](https://github.com/saladgg/agentic-data-analyst/commit/7828b26c009df83415cc899d56350f525ee72764))
 
 - design layered backend architecture (API, services, persistence) - integrate LLM-driven analytics
   service layer - configure PostgreSQL via SQLAlchemy ORM - adopt uv for fast, reproducible
@@ -1057,7 +1082,7 @@ Enhances production readiness and distributed system capability.
   formatting and static analysis using ruff and black
 
 - **DT-2025**: Add structured logging configuration and OpenTelemetry instrumentation
-  ([`0646046`](https://github.com/saladgg/ai-bi-analytics/commit/0646046fd7f806c5e9d9101757e44d420453f53a))
+  ([`0646046`](https://github.com/saladgg/agentic-data-analyst/commit/0646046fd7f806c5e9d9101757e44d420453f53a))
 
 - Introduced centralized logging configuration for FastAPI application - Added environment-aware log
   levels (DEBUG for dev, INFO for production) - Implemented verbose and simple formatters with
@@ -1066,14 +1091,14 @@ Enhances production readiness and distributed system capability.
   logging pipeline for OTLP-compatible observability backends
 
 - **DT-2025**: Upgrade Redis rate limiting to Lua sliding-window implementation
-  ([`def8d12`](https://github.com/saladgg/ai-bi-analytics/commit/def8d12c7a503666c83f1d8a3df5e19c07d0b177))
+  ([`def8d12`](https://github.com/saladgg/agentic-data-analyst/commit/def8d12c7a503666c83f1d8a3df5e19c07d0b177))
 
 - Added Redis Lua script to perform sliding-window rate limiting - Eliminates multi-command pipeline
   in favor of single atomic execution - Reduces network overhead and improves concurrency guarantees
   - Maintains accurate request quotas across distributed API instances
 
 - **FE-2028**: Add minimal Streamlit UI for querying and visualizing results
-  ([`edd9477`](https://github.com/saladgg/ai-bi-analytics/commit/edd9477b939848d63c282997a6c7f1aec696dd07))
+  ([`edd9477`](https://github.com/saladgg/agentic-data-analyst/commit/edd9477b939848d63c282997a6c7f1aec696dd07))
 
 - Add Streamlit app as frontend interface for /api/query endpoint - Implement question input and API
   integration - Display query results in tabular format - Add automatic chart generation for numeric
@@ -1083,4 +1108,4 @@ Enhances production readiness and distributed system capability.
 ### Refactoring
 
 - **BE-2032**: Rename repo to ai-bi-analytics
-  ([`0b1c014`](https://github.com/saladgg/ai-bi-analytics/commit/0b1c014e2b9b48fbfa7a55076f8abe6d64f17840))
+  ([`0b1c014`](https://github.com/saladgg/agentic-data-analyst/commit/0b1c014e2b9b48fbfa7a55076f8abe6d64f17840))
