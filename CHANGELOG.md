@@ -1,6 +1,34 @@
 # CHANGELOG
 
 
+## v2.1.1 (2026-12-19)
+
+### Refactoring
+
+- Rename the import package to agentic_data_analyst, and clean up
+  ([#32](https://github.com/saladgg/agentic-data-analyst/pull/32),
+  [`4a59bce`](https://github.com/saladgg/agentic-data-analyst/commit/4a59bce95007db12b0088ba82b4362035ab6fc98))
+
+* refactor: rename the import package to agentic_data_analyst
+
+The product, distribution and repository became agentic-data-analyst in 2.0.0 (D-11); the package
+  kept ai_bi_analytics. No one runs the platform yet, so it follows now with no alias: run commands
+  are `python -m agentic_data_analyst.mcp_server` (MCP clients), `agentic_data_analyst.main:app`,
+  `agentic_data_analyst.agent.worker` and `agentic_data_analyst.agent.migrate`. Database, role and
+  container names and the aibi.* metrics are unchanged.
+
+- Every reference outside the CHANGELOG and the history in docs/todos. - D-11 in
+  docs/architecture.md and the README record the change. - Drops agent.models.DESCRIBE_SCOPE, which
+  nothing used.
+
+* chore: retire the old products seed script and stale ignores
+
+- example/gen_test_table_data.py seeded a products table of fake data; `make demo-data` loads the
+  demo shop the README uses (and replaces that table anyway). The development guide and
+  example/README.md now use it for both Docker and host Postgres. - .gitignore drops Poetry and a
+  path from before the package existed.
+
+
 ## v2.1.0 (2026-12-19)
 
 ### Features
