@@ -134,17 +134,28 @@ def openai_server(monkeypatch, settings):
     server.server_close()
 
 
-def api_error(code):
-    return {"error": {"message": "acct-123 ...", "type": code, "code": code}}
+def api_error(code, type_=None):
+    return {"error": {"message": "acct-123 ...", "type": type_ or code, "code": code}}
 
 
 def ask(provider):
     return provider.complete(system="s", prompt="p", model="m", max_tokens=5)
 
 
-def test_a_used_up_quota_fails_at_once(openai_server, caplog):
+@pytest.mark.parametrize(
+    ("code", "type_"),
+    [
+        ("insufficient_quota", None),
+        ("billing_hard_limit_reached", None),
+        # What OpenAI answers now when the credit is spent.
+        ("credit_balance_exhausted", "insufficient_quota"),
+        # A code not yet known, of the quota type.
+        ("some_new_quota_code", "insufficient_quota"),
+    ],
+)
+def test_a_used_up_quota_fails_at_once(openai_server, caplog, code, type_):
     provider, replies, received, waits = openai_server
-    replies += [(429, {}, api_error("insufficient_quota"))] * 5
+    replies += [(429, {}, api_error(code, type_))] * 5
 
     with pytest.raises(LLMUnavailableError) as exc:
         ask(provider)
@@ -152,7 +163,8 @@ def test_a_used_up_quota_fails_at_once(openai_server, caplog):
     assert (len(received), waits) == (1, [])
     assert not exc.value.retryable
     assert "acct-123" not in exc.value.public_message
-    assert "quota is used up (insufficient_quota)" in caplog.text
+    assert "no credit left" in exc.value.public_message
+    assert f"quota is used up ({code})" in caplog.text
 
 
 @pytest.mark.parametrize("status", [408, 409, 429, 500, 503])
@@ -183,6 +195,18 @@ def test_a_rejected_request_is_not_tried_again(openai_server):
         ask(provider)
 
     assert len(received) == 1 and not exc.value.retryable
+    assert "check its key and settings" in exc.value.public_message
+
+
+def test_what_may_pass_says_to_try_again(openai_server):
+    provider, replies, _, _ = openai_server
+    replies += [(503, {}, api_error("overloaded"))] * 5
+
+    with pytest.raises(LLMUnavailableError) as exc:
+        ask(provider)
+
+    assert exc.value.retryable
+    assert exc.value.public_message.endswith("Try again shortly.")
 
 
 @pytest.mark.parametrize("asked, waited", [("7", 7.0), ("3600", None), ("soon", None)])
