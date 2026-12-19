@@ -27,7 +27,7 @@ services:
     build: .
     container_name: ai_bi_api
     # Same start command as the image (Dockerfile CMD), with the app factory.
-    command: .venv/bin/uvicorn ai_bi_analytics.main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers --timeout-graceful-shutdown 20
+    command: .venv/bin/uvicorn agentic_data_analyst.main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers --timeout-graceful-shutdown 20
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
     env_file:
@@ -72,11 +72,11 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Executes analysis runs (python -m ai_bi_analytics.agent.worker).
+  # Executes analysis runs (python -m agentic_data_analyst.agent.worker).
   worker:
     build: .
     container_name: ai_bi_worker
-    command: .venv/bin/python -m ai_bi_analytics.agent.worker
+    command: .venv/bin/python -m agentic_data_analyst.agent.worker
     env_file:
       - .env
     environment:
@@ -106,7 +106,7 @@ services:
   migrate:
     build: .
     container_name: ai_bi_migrate
-    command: .venv/bin/python -m ai_bi_analytics.agent.migrate upgrade
+    command: .venv/bin/python -m agentic_data_analyst.agent.migrate upgrade
     environment:
       AGENT_MIGRATION_DATABASE_URL: postgresql+psycopg2://test_user:test_pwd@postgres:5432/ai_bi_db
     depends_on:

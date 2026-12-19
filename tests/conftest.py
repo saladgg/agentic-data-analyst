@@ -11,14 +11,14 @@ attributes on the ``settings`` fixture; never by patching import paths
 
 import fakeredis
 import pytest
-from ai_bi_analytics.api.deps import get_db, verify_api_key
-from ai_bi_analytics.core.config import Settings, get_settings
-from ai_bi_analytics.core.security import Principal
-from ai_bi_analytics.main import create_app
-from ai_bi_analytics.resources import Resources
-from ai_bi_analytics.services.cursors import CursorSigner
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.schema_loader import SchemaProvider
+from agentic_data_analyst.api.deps import get_db, verify_api_key
+from agentic_data_analyst.core.config import Settings, get_settings
+from agentic_data_analyst.core.security import Principal
+from agentic_data_analyst.main import create_app
+from agentic_data_analyst.resources import Resources
+from agentic_data_analyst.services.cursors import CursorSigner
+from agentic_data_analyst.services.llm_client import LLMClient
+from agentic_data_analyst.services.schema_loader import SchemaProvider
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -207,8 +207,8 @@ def clock() -> Clock:
 @pytest.fixture()
 def store(tmp_path, clock):
     """A migrated SQLite run store on its own file, with ``clock``."""
-    from ai_bi_analytics.agent import migrate
-    from ai_bi_analytics.agent.store import RunStore
+    from agentic_data_analyst.agent import migrate
+    from agentic_data_analyst.agent.store import RunStore
 
     agent_engine = create_engine(
         f"sqlite:///{tmp_path / 'store.db'}",
@@ -235,8 +235,8 @@ def agent_settings(settings, tmp_path):
 @pytest.fixture()
 def agent(agent_settings, resources):
     """The run services over the fake resources, schema migrated."""
-    from ai_bi_analytics.agent import migrate
-    from ai_bi_analytics.agent.service import build_agent_services
+    from agentic_data_analyst.agent import migrate
+    from agentic_data_analyst.agent.service import build_agent_services
 
     services = build_agent_services(agent_settings, resources)
     migrate.upgrade(services.engine, None)

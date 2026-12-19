@@ -12,5 +12,5 @@ uv venv -q "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install -q "$work"/dist/*.whl
 cd "$work"
 API_KEY=wheel-smoke-key DATABASE_URL=sqlite:// "$work/venv/bin/python" -I -c \
-  "import ai_bi_analytics.main, ai_bi_analytics.agent.worker; from importlib.resources import files; assert files('ai_bi_analytics.agent.migrations').joinpath('script.py.mako').is_file(); assert files('ai_bi_analytics.agent.report.render').joinpath('templates/report.html.j2').is_file()"
+  "import agentic_data_analyst.main, agentic_data_analyst.agent.worker; from importlib.resources import files; assert files('agentic_data_analyst.agent.migrations').joinpath('script.py.mako').is_file(); assert files('agentic_data_analyst.agent.report.render').joinpath('templates/report.html.j2').is_file()"
 echo "wheel-smoke: ok"

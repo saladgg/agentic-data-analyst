@@ -6,7 +6,11 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from ai_bi_analytics.services.llm_client import Completion, LLMUsage, ResponseFormat
+from agentic_data_analyst.services.llm_client import (
+    Completion,
+    LLMUsage,
+    ResponseFormat,
+)
 
 DEFAULT_SQL = "SELECT * FROM products;"
 DEFAULT_EXPLANATION = "Fake explanation."
@@ -168,7 +172,7 @@ def fake_openai_provider(
     An ``OpenAIProvider`` whose SDK client is a stub: it records each
     request's kwargs in ``sent`` and answers with ``content`` (or raises).
     """
-    from ai_bi_analytics.services import llm_client
+    from agentic_data_analyst.services import llm_client
     from pydantic import SecretStr
 
     if usage is DEFAULT_USAGE:

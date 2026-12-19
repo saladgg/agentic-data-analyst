@@ -10,7 +10,7 @@ import json
 import tomllib
 
 import pytest
-from ai_bi_analytics.services.llm_client import LLMUsage, ResponseFormat
+from agentic_data_analyst.services.llm_client import LLMUsage, ResponseFormat
 from evals import agent_run
 
 from tests.fakes import FakeProvider

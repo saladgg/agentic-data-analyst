@@ -8,8 +8,8 @@ Runs execute inline (TestClient waits for the background task).
 import uuid
 
 import pytest
-from ai_bi_analytics.api.deps import verify_api_key
-from ai_bi_analytics.core.security import Principal
+from agentic_data_analyst.api.deps import verify_api_key
+from agentic_data_analyst.core.security import Principal
 
 from tests.fakes import plan_json
 
@@ -271,7 +271,7 @@ def test_used_up_daily_budget_refuses_submission(
     agent_client, agent_settings, fake_redis
 ):
     agent_settings.client_daily_token_budget = 100
-    from ai_bi_analytics.services.budget import SpendBudget
+    from agentic_data_analyst.services.budget import SpendBudget
 
     client_key, _ = SpendBudget(fake_redis, agent_settings)._keys("test-client")
     fake_redis.set(client_key, 100)

@@ -10,8 +10,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from ai_bi_analytics.agent.findings import MAX_METRICS_PER_FINDING, assemble
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.findings import MAX_METRICS_PER_FINDING, assemble
+from agentic_data_analyst.agent.models import (
     Caveat,
     Denominator,
     Finding,
@@ -21,8 +21,8 @@ from ai_bi_analytics.agent.models import (
     Undefined,
     Unit,
 )
-from ai_bi_analytics.agent.tools import StepResult
-from ai_bi_analytics.agent.validation import validate_findings
+from agentic_data_analyst.agent.tools import StepResult
+from agentic_data_analyst.agent.validation import validate_findings
 
 from tests.test_agent_compute import CHANGE, THREE, by_country, monthly, result, run
 from tests.test_agent_tools import NOW

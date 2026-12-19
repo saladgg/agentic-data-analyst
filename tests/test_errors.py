@@ -9,15 +9,15 @@ import logging
 import openai
 import psycopg2
 import pytest
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.core.errors import (
     DependencyUnavailableError,
     LLMUnavailableError,
     QueryExecutionError,
     QueryTimeoutError,
     UnsafeSQLError,
 )
-from ai_bi_analytics.core.request_context import ContextLogFilter, get_request_id
-from ai_bi_analytics.db.errors import translate_db_error
+from agentic_data_analyst.core.request_context import ContextLogFilter, get_request_id
+from agentic_data_analyst.db.errors import translate_db_error
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError

@@ -9,8 +9,8 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
-from ai_bi_analytics.agent.budget import RunBudget
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.budget import RunBudget
+from agentic_data_analyst.agent.models import (
     Ambiguity,
     Plan,
     PlanPeriod,
@@ -18,7 +18,7 @@ from ai_bi_analytics.agent.models import (
     Question,
     RunUsage,
 )
-from ai_bi_analytics.agent.planner import (
+from agentic_data_analyst.agent.planner import (
     EMPTY,
     PLAN_RULES,
     PlanInvalidError,
@@ -32,8 +32,8 @@ from ai_bi_analytics.agent.planner import (
     topological_order,
     validate_plan,
 )
-from ai_bi_analytics.agent.tools import default_registry
-from ai_bi_analytics.services.llm_client import LLMClient, LLMUsage
+from agentic_data_analyst.agent.tools import default_registry
+from agentic_data_analyst.services.llm_client import LLMClient, LLMUsage
 
 from tests.fakes import FakeProvider, plan_json
 

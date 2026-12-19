@@ -7,7 +7,7 @@ rejection or runs a plan other than the one approved.
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.models import (
     WAITING,
     Ambiguity,
     ApprovalKind,
@@ -16,10 +16,10 @@ from ai_bi_analytics.agent.models import (
     RunStatus,
     single_question_plan,
 )
-from ai_bi_analytics.agent.oversight import expire_waits
-from ai_bi_analytics.agent.service import submit_run
-from ai_bi_analytics.agent.store import NewRun, StaleRunError
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.agent.oversight import expire_waits
+from agentic_data_analyst.agent.service import submit_run
+from agentic_data_analyst.agent.store import NewRun, StaleRunError
+from agentic_data_analyst.core.errors import (
     ApprovalNotFoundError,
     InvalidAnswersError,
     RunNotFoundError,

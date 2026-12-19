@@ -3,8 +3,8 @@ Health endpoints and lifecycle (audit OPS-3).
 """
 
 import pytest
-from ai_bi_analytics.core import redis_client as redis_module
-from ai_bi_analytics.db.session import build_engine_kwargs
+from agentic_data_analyst.core import redis_client as redis_module
+from agentic_data_analyst.db.session import build_engine_kwargs
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
@@ -97,7 +97,7 @@ def test_one_failing_close_does_not_stop_the_others(resources, monkeypatch, capl
 
 
 def test_clients_close_when_startup_fails(settings, resources, monkeypatch):
-    from ai_bi_analytics import main
+    from agentic_data_analyst import main
 
     closed = []
     monkeypatch.setattr(resources, "close", lambda: closed.append(True))

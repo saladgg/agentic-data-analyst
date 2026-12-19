@@ -6,8 +6,8 @@ installed once, on first import, whichever test module gets there first.
 
 from collections import defaultdict
 
-from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.telemetry import flush_telemetry, setup_telemetry
+from agentic_data_analyst.core.config import Settings
+from agentic_data_analyst.core.telemetry import flush_telemetry, setup_telemetry
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,

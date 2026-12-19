@@ -1,6 +1,6 @@
 # Configuration
 
-[`.env.example`](../.env.example) has every setting, commented. Settings load from the environment (or `.env`) via [`core/config.py`](../ai_bi_analytics/core/config.py).
+[`.env.example`](../.env.example) has every setting, commented. Settings load from the environment (or `.env`) via [`core/config.py`](../agentic_data_analyst/core/config.py).
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

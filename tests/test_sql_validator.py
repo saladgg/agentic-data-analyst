@@ -7,7 +7,7 @@ pins the legitimate analytics SQL the old validator wrongly rejected.
 """
 
 import pytest
-from ai_bi_analytics.services.sql_validator import UnsafeSQLError, validate_sql
+from agentic_data_analyst.services.sql_validator import UnsafeSQLError, validate_sql
 
 TABLES = {"products", "orders", "Customers"}
 

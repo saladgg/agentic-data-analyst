@@ -12,12 +12,12 @@ import time
 from datetime import timedelta
 
 import fakeredis
-from ai_bi_analytics.agent.service import AgentServices, build_agent_services
-from ai_bi_analytics.db.session import build_engine
-from ai_bi_analytics.resources import Resources
-from ai_bi_analytics.services.audit import build_audit_log
-from ai_bi_analytics.services.llm_client import Completion, LLMClient, LLMUsage
-from ai_bi_analytics.services.schema_loader import SchemaProvider
+from agentic_data_analyst.agent.service import AgentServices, build_agent_services
+from agentic_data_analyst.db.session import build_engine
+from agentic_data_analyst.resources import Resources
+from agentic_data_analyst.services.audit import build_audit_log
+from agentic_data_analyst.services.llm_client import Completion, LLMClient, LLMUsage
+from agentic_data_analyst.services.schema_loader import SchemaProvider
 from sqlalchemy.orm import sessionmaker
 
 from tests.fakes import plan_json

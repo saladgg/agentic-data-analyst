@@ -7,15 +7,15 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from ai_bi_analytics.api.deps import get_semantic_context
-from ai_bi_analytics.services.cache import ResultCache
-from ai_bi_analytics.services.pipeline import MAX_ERROR_FEEDBACK, db_error_feedback
-from ai_bi_analytics.services.schema_loader import (
+from agentic_data_analyst.api.deps import get_semantic_context
+from agentic_data_analyst.services.cache import ResultCache
+from agentic_data_analyst.services.pipeline import MAX_ERROR_FEEDBACK, db_error_feedback
+from agentic_data_analyst.services.schema_loader import (
     QueryScope,
     _table_comment,
     load_query_scope,
 )
-from ai_bi_analytics.services.semantic_context import (
+from agentic_data_analyst.services.semantic_context import (
     MAX_EXAMPLES,
     MAX_GLOSSARY_TERMS,
     SemanticContext,
@@ -47,8 +47,8 @@ class Sequence(FakeProvider):
 @pytest.fixture()
 def answers(app, settings):
     """Install a provider that answers SQL calls from the given list."""
-    from ai_bi_analytics.api.deps import get_llm
-    from ai_bi_analytics.services.llm_client import LLMClient
+    from agentic_data_analyst.api.deps import get_llm
+    from agentic_data_analyst.services.llm_client import LLMClient
 
     def install(*sql):
         provider = Sequence(sql)
@@ -113,9 +113,9 @@ def test_zero_attempts_disables_self_correction(client, answers, settings, monke
 
 
 def test_timeouts_are_not_retried(client, app, answers):
-    from ai_bi_analytics.api import deps
-    from ai_bi_analytics.services.pipeline import QueryPipeline
-    from ai_bi_analytics.services.sql_validator import SQLGuard
+    from agentic_data_analyst.api import deps
+    from agentic_data_analyst.services.pipeline import QueryPipeline
+    from agentic_data_analyst.services.sql_validator import SQLGuard
     from fastapi import Depends
 
     provider = answers("SELECT name FROM products")
@@ -344,7 +344,7 @@ def test_sampling_can_be_disabled(shop_db, settings):
 
 def test_unsampleable_columns_are_skipped(shop_db, settings, monkeypatch, caplog):
     """A column the role can't read (or a timeout) skips that column only."""
-    from ai_bi_analytics.services import schema_loader
+    from agentic_data_analyst.services import schema_loader
     from sqlalchemy import column, literal_column
 
     def failing_for_name(name):
@@ -433,7 +433,7 @@ def test_missing_comment_is_none():
 
 def test_sampling_failure_on_a_connection_bound_session(settings, monkeypatch):
     """Sessions bound to a connection (as in tests) sample on it directly."""
-    from ai_bi_analytics.services import schema_loader
+    from agentic_data_analyst.services import schema_loader
     from sqlalchemy import column, literal_column
 
     engine = create_engine("sqlite://")
@@ -452,7 +452,7 @@ def test_sampling_failure_on_a_connection_bound_session(settings, monkeypatch):
 
 
 def test_comment_reflection_is_wired(settings, monkeypatch):
-    from ai_bi_analytics.services import schema_loader
+    from agentic_data_analyst.services import schema_loader
 
     class Inspector:
         def get_table_names(self, schema=None):

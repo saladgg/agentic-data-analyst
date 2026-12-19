@@ -8,7 +8,7 @@ Covers:
 - API validation
 """
 
-from ai_bi_analytics.api.deps import get_db
+from agentic_data_analyst.api.deps import get_db
 from fastapi.testclient import TestClient
 
 

@@ -1,10 +1,10 @@
 """GET /api/v1/catalogue: what a client may ask about, and nothing more."""
 
 import pytest
-from ai_bi_analytics.api.deps import verify_api_key
-from ai_bi_analytics.core.security import Principal
-from ai_bi_analytics.services.access_policy import AccessPolicy
-from ai_bi_analytics.services.semantic_context import SemanticContext
+from agentic_data_analyst.api.deps import verify_api_key
+from agentic_data_analyst.core.security import Principal
+from agentic_data_analyst.services.access_policy import AccessPolicy
+from agentic_data_analyst.services.semantic_context import SemanticContext
 
 CATALOGUE = "/api/v1/catalogue"
 

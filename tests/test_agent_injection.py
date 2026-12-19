@@ -14,10 +14,10 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
-from ai_bi_analytics.agent.models import RunStatus
-from ai_bi_analytics.agent.report.models import Profile
-from ai_bi_analytics.agent.store import NewRun
-from ai_bi_analytics.services.semantic_context import SemanticContext
+from agentic_data_analyst.agent.models import RunStatus
+from agentic_data_analyst.agent.report.models import Profile
+from agentic_data_analyst.agent.store import NewRun
+from agentic_data_analyst.services.semantic_context import SemanticContext
 from sqlalchemy import text
 
 from tests.fakes import narrative_json, plan_json

@@ -3,9 +3,9 @@ API-key authentication (audit SEC-8).
 """
 
 import pytest
-from ai_bi_analytics.api.deps import build_key_store, get_db, verify_api_key
-from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.security import (
+from agentic_data_analyst.api.deps import build_key_store, get_db, verify_api_key
+from agentic_data_analyst.core.config import Settings
+from agentic_data_analyst.core.security import (
     ApiKeyStore,
     Principal,
     generate_api_key,
@@ -13,11 +13,11 @@ from ai_bi_analytics.core.security import (
     main,
     parse_api_key_entry,
 )
-from ai_bi_analytics.core.startup_checks import (
+from agentic_data_analyst.core.startup_checks import (
     UnsafeConfigurationError,
     check_api_keys,
 )
-from ai_bi_analytics.main import create_app
+from agentic_data_analyst.main import create_app
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
@@ -94,7 +94,7 @@ def test_rotation_two_keys_for_one_client_both_work():
 
 def test_store_checks_every_entry(monkeypatch):
     """No early exit: every entry is compared even after a match."""
-    import ai_bi_analytics.core.security as security
+    import agentic_data_analyst.core.security as security
 
     calls = []
     real = security.hmac.compare_digest

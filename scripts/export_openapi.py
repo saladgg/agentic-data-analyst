@@ -10,8 +10,8 @@ tests/test_openapi_schema.py fails when the committed file is out of date.
 import json
 from pathlib import Path
 
-from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.main import create_app
+from agentic_data_analyst.core.config import Settings
+from agentic_data_analyst.main import create_app
 
 TARGET = Path(__file__).resolve().parents[1] / "web" / "openapi.json"
 

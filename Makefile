@@ -92,14 +92,14 @@ update:
 # Linting & Formatting
 # ----------------------------------------------------------
 
-SOURCE = ai_bi_analytics
+SOURCE = agentic_data_analyst
 # Everything ruff formats and lints (mypy's file list is in pyproject.toml).
-LINT_PATHS = ai_bi_analytics tests example evals scripts web/e2e
+LINT_PATHS = agentic_data_analyst tests example evals scripts web/e2e
 
 .PHONY: api-key
 api-key:
 	@test -n "$(CLIENT)" || (echo "usage: make api-key CLIENT=<client_id>" && exit 2)
-	uv run python -m ai_bi_analytics.core.security $(CLIENT)
+	uv run python -m agentic_data_analyst.core.security $(CLIENT)
 
 .PHONY: format format-check lint test check
 
@@ -176,7 +176,7 @@ audit:
 # ----------------------------------------------------------
 # Run Application
 # ----------------------------------------------------------
-APP=ai_bi_analytics.main:app
+APP=agentic_data_analyst.main:app
 HOST=0.0.0.0
 PORT=8000
 
@@ -196,10 +196,10 @@ run_prod:
 
 .PHONY: migrate run_worker
 migrate:
-	uv run python -m ai_bi_analytics.agent.migrate upgrade
+	uv run python -m agentic_data_analyst.agent.migrate upgrade
 
 run_worker:
-	uv run python -m ai_bi_analytics.agent.worker
+	uv run python -m agentic_data_analyst.agent.worker
 
 # ----------------------------------------------------------
 # Demo (README "Try it")
@@ -226,7 +226,7 @@ demo-gif:
 
 .PHONY: mcp-stdio
 mcp-stdio:
-	uv run python -m ai_bi_analytics.mcp_server
+	uv run python -m agentic_data_analyst.mcp_server
 
 # ----------------------------------------------------------
 # Web app (web/README.md)

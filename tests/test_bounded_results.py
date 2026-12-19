@@ -5,11 +5,11 @@ Bounded queries and results (audit SEC-5).
 import json
 
 import pytest
-from ai_bi_analytics.services.cache import ResultCache
-from ai_bi_analytics.services.explanation import describe_row_count
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.query_executor import QueryResult, execute_query
-from ai_bi_analytics.services.sql_validator import validate_sql
+from agentic_data_analyst.services.cache import ResultCache
+from agentic_data_analyst.services.explanation import describe_row_count
+from agentic_data_analyst.services.llm_client import LLMClient
+from agentic_data_analyst.services.query_executor import QueryResult, execute_query
+from agentic_data_analyst.services.sql_validator import validate_sql
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 

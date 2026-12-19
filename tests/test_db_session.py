@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from ai_bi_analytics.api.deps import get_db
+from agentic_data_analyst.api.deps import get_db
 
 
 def test_get_db_yields_and_closes():

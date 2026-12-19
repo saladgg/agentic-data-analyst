@@ -12,13 +12,13 @@ from typing import Any
 import anyio
 import httpx2
 import pytest
-from ai_bi_analytics.core.security import hash_api_key
-from ai_bi_analytics.main import create_app
-from ai_bi_analytics.mcp_server import __main__ as stdio
-from ai_bi_analytics.mcp_server.http import request_principal
-from ai_bi_analytics.mcp_server.server import Tools, build_mcp_server
-from ai_bi_analytics.services.audit import AuditLog
-from ai_bi_analytics.services.budget import SpendBudget
+from agentic_data_analyst.core.security import hash_api_key
+from agentic_data_analyst.main import create_app
+from agentic_data_analyst.mcp_server import __main__ as stdio
+from agentic_data_analyst.mcp_server.http import request_principal
+from agentic_data_analyst.mcp_server.server import Tools, build_mcp_server
+from agentic_data_analyst.services.audit import AuditLog
+from agentic_data_analyst.services.budget import SpendBudget
 from fastapi import HTTPException
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -516,6 +516,6 @@ def test_the_server_only_reads_its_resources_when_called(mcp_settings):
 
 
 def _principal(client_id):
-    from ai_bi_analytics.core.security import Principal
+    from agentic_data_analyst.core.security import Principal
 
     return Principal(client_id)

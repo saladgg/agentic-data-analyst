@@ -4,15 +4,15 @@ query scope per client, and row filters rewritten into the executed SQL.
 """
 
 import pytest
-from ai_bi_analytics.api.deps import get_access_policy, verify_api_key
-from ai_bi_analytics.core.security import Principal
-from ai_bi_analytics.services.access_policy import (
+from agentic_data_analyst.api.deps import get_access_policy, verify_api_key
+from agentic_data_analyst.core.security import Principal
+from agentic_data_analyst.services.access_policy import (
     AccessPolicy,
     AccessPolicyError,
     ClientPolicy,
 )
-from ai_bi_analytics.services.schema_loader import QueryScope
-from ai_bi_analytics.services.sql_validator import apply_row_filters
+from agentic_data_analyst.services.schema_loader import QueryScope
+from agentic_data_analyst.services.sql_validator import apply_row_filters
 
 SCOPE = QueryScope(
     schema="public",

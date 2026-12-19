@@ -26,7 +26,7 @@
 --   GRANT USAGE ON SCHEMA audit TO reporting;
 --   GRANT SELECT ON audit.query_log TO reporting;
 --
--- The table's columns must match ai_bi_analytics/services/audit.py
+-- The table's columns must match agentic_data_analyst/services/audit.py
 -- (tests/test_controls.py checks the names).
 
 \set ON_ERROR_STOP on

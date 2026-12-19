@@ -28,8 +28,8 @@ from decimal import Decimal
 from threading import Barrier
 
 import pytest
-from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent import migrate
+from agentic_data_analyst.agent.models import (
     Ambiguity,
     ApprovalKind,
     Question,
@@ -37,13 +37,13 @@ from ai_bi_analytics.agent.models import (
     StepStatus,
     single_question_plan,
 )
-from ai_bi_analytics.agent.report.models import Profile
-from ai_bi_analytics.agent.service import assert_agent_role_is_safe
-from ai_bi_analytics.agent.store import Analysis, NewRun, RunStore, agent_tables
-from ai_bi_analytics.core.errors import RunNotFinishedError, RunNotWaitingError
-from ai_bi_analytics.core.request_context import bind_run
-from ai_bi_analytics.db.session import UnsafeDatabaseRoleError
-from ai_bi_analytics.services.audit import AuditLog, audited
+from agentic_data_analyst.agent.report.models import Profile
+from agentic_data_analyst.agent.service import assert_agent_role_is_safe
+from agentic_data_analyst.agent.store import Analysis, NewRun, RunStore, agent_tables
+from agentic_data_analyst.core.errors import RunNotFinishedError, RunNotWaitingError
+from agentic_data_analyst.core.request_context import bind_run
+from agentic_data_analyst.db.session import UnsafeDatabaseRoleError
+from agentic_data_analyst.services.audit import AuditLog, audited
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, text
@@ -178,7 +178,7 @@ def test_a_run_lifecycle_as_the_agent_role(store):
 def test_what_a_run_found_is_insert_only_for_the_agent_role(store):
     from datetime import UTC, datetime
 
-    from ai_bi_analytics.agent.models import (
+    from agentic_data_analyst.agent.models import (
         Caveat,
         Column,
         Denominator,

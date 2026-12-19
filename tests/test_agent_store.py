@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.models import (
     ACTIVE,
     TERMINAL,
     TRANSITIONS,
@@ -29,16 +29,16 @@ from ai_bi_analytics.agent.models import (
     check_transition,
     single_question_plan,
 )
-from ai_bi_analytics.agent.report.models import (
+from agentic_data_analyst.agent.report.models import (
     ModelIds,
     NarrativeInfo,
     Profile,
     Report,
     ReportMetadata,
 )
-from ai_bi_analytics.agent.spend import Task
-from ai_bi_analytics.agent.store import Analysis, NewRun, StaleRunError, aware
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.agent.spend import Task
+from agentic_data_analyst.agent.store import Analysis, NewRun, StaleRunError, aware
+from agentic_data_analyst.core.errors import (
     IdempotencyConflictError,
     ReportNotFoundError,
     RunNotCancellableError,
@@ -401,7 +401,7 @@ def test_writes_without_the_lease_are_refused(store):
 
 
 def make_evidence(run, step_id="s1", size=100, **overrides):
-    from ai_bi_analytics.agent.models import Column, Evidence
+    from agentic_data_analyst.agent.models import Column, Evidence
 
     values = {
         "id": f"00000000-0000-0000-0000-{size:012d}",
@@ -663,7 +663,7 @@ def test_evidence_needs_the_lease(store):
 
 
 def test_evidence_and_plans_are_scoped_to_the_client(store):
-    from ai_bi_analytics.core.errors import EvidenceNotFoundError
+    from agentic_data_analyst.core.errors import EvidenceNotFoundError
 
     run = planning(store)
     evidence = make_evidence(run)

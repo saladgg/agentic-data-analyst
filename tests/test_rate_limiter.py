@@ -8,8 +8,8 @@ these exercise the actual check-and-record contract, not a stand-in.
 import time
 
 import pytest
-from ai_bi_analytics.core import rate_limiter
-from ai_bi_analytics.core.rate_limiter import (
+from agentic_data_analyst.core import rate_limiter
+from agentic_data_analyst.core.rate_limiter import (
     KEY_PREFIX,
     check_rate_limit,
     client_identifier,

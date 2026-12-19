@@ -38,8 +38,8 @@ from itertools import count, cycle, islice
 from typing import Any
 
 import httpx2 as httpx
-from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.core.security import generate_api_key, hash_api_key
+from agentic_data_analyst.agent import migrate
+from agentic_data_analyst.core.security import generate_api_key, hash_api_key
 from evals import dataset
 from evals.regression import percentile
 from sqlalchemy import create_engine, text
@@ -178,9 +178,9 @@ def settings_env(args: argparse.Namespace, keys: dict[str, str], model: str) -> 
 @contextmanager
 def processes(env: dict[str, str], port: int) -> Iterator[None]:
     commands = [
-        [sys.executable, "-m", "uvicorn", "ai_bi_analytics.main:create_app"]
+        [sys.executable, "-m", "uvicorn", "agentic_data_analyst.main:create_app"]
         + ["--factory", "--port", str(port), "--log-level", "warning"],
-        [sys.executable, "-m", "ai_bi_analytics.agent.worker"],
+        [sys.executable, "-m", "agentic_data_analyst.agent.worker"],
     ]
     started = [subprocess.Popen(c, env=env) for c in commands]  # noqa: S603
     try:

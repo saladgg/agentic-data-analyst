@@ -64,4 +64,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --start-interval=2s -
 #   (an LLM round trip can take seconds) before the lifespan cleanup.
 # - Workers: uvicorn reads WEB_CONCURRENCY (default 1). Prefer one worker
 #   per container and scale by adding containers.
-CMD [".venv/bin/uvicorn", "ai_bi_analytics.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "20"]
+CMD [".venv/bin/uvicorn", "agentic_data_analyst.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "20"]

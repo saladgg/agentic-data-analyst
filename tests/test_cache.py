@@ -3,7 +3,7 @@ Unit tests for caching layer.
 """
 
 import pytest
-from ai_bi_analytics.services.cache import ResultCache, generate_cache_key
+from agentic_data_analyst.services.cache import ResultCache, generate_cache_key
 
 
 @pytest.fixture()

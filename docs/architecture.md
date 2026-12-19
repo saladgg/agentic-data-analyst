@@ -337,10 +337,10 @@ it: it writes placeholders, and code fills them in.
 | Piece | Where | What it does |
 | --- | --- | --- |
 | Run API | `api/routes/runs.py`, `schemas/runs.py` | `POST /runs` (202, `Location`, `Idempotency-Key`), `GET /runs` (each with its main finding as `headline`), `/runs/{id}`, `/steps`, `/events?after=`, `/plan` (current and superseded, with reasons), `/evidence` (provenance) and `/evidence/{eid}` (rows), `/metrics`, `/findings` (with their metrics), `/report?format=json\|markdown\|html&profile=` (GET renders the stored report, the last two as downloads; POST makes another profile from it, without a query or a model), `POST /cancel`, `DELETE /runs/{id}` (a finished run, whole), `/oversight` (questions, approvals and the replies), `POST /input` (answers) and `POST /approvals/{aid}` (approve or reject). Mounted only with `AGENT_ENABLED`. Another client's run or evidence is 404 (I-3). |
-| MCP | `mcp_server/`, `api/operations.py` | `describe_scope`, `ask_data`, `start_analysis`, `get_run`, `answer_questions`, `decide_plan`, `get_report` (Markdown), each calling the operation its HTTP route calls. Over stdio (`python -m ai_bi_analytics.mcp_server`) as the client whose key is `MCP_API_KEY`; over stateless streamable HTTP at `/mcp` (`MCP_ENABLED`), each request authenticated by `x-api-key`. Rate-limited per tool call where the route is; errors are tool errors starting with the API's code. [`mcp.md`](mcp.md). |
+| MCP | `mcp_server/`, `api/operations.py` | `describe_scope`, `ask_data`, `start_analysis`, `get_run`, `answer_questions`, `decide_plan`, `get_report` (Markdown), each calling the operation its HTTP route calls. Over stdio (`python -m agentic_data_analyst.mcp_server`) as the client whose key is `MCP_API_KEY`; over stateless streamable HTTP at `/mcp` (`MCP_ENABLED`), each request authenticated by `x-api-key`. Rate-limited per tool call where the route is; errors are tool errors starting with the API's code. [`mcp.md`](mcp.md). |
 | State | `agent/store.py`, `agent/migrations/` | `agent.runs`, `steps`, `run_events`, `plans`, `evidence`, `metrics`, `findings`, `reports`, `clarifications` and `approvals` via Alembic (`make migrate`, as the owner). Every read is scoped by client. Runner writes need the lease. Plans, evidence, metrics, findings and reports are insert-only: a trigger refuses UPDATE, and DELETE unless the whole run goes. Clarifications and approvals change once, when they are answered or decided; a trigger refuses any later UPDATE. |
 | Role | `example/agent_role.sql`, `assert_agent_role_is_safe` | `ai_bi_agent`: SELECT/INSERT/UPDATE on `agent.*` only, and DELETE on `runs`. Checked at API and worker startup (I-4). |
-| Worker | `agent/worker.py` | `python -m ai_bi_analytics.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. It also deletes runs past `AGENT_RUN_RETENTION_DAYS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
+| Worker | `agent/worker.py` | `python -m agentic_data_analyst.agent.worker`: claims with `FOR UPDATE SKIP LOCKED`, renews its lease every lease/3, finishes the current step on SIGTERM and hands the run back. An expired lease is taken over, and the run fails `worker_lost` after `AGENT_MAX_ATTEMPTS`. It also deletes runs past `AGENT_RUN_RETENTION_DAYS`. `AGENT_EXECUTION=inline` runs in the API instead (development only). |
 | Planner | `agent/planner.py` | One structured call (`LLMClient.plan`, `LLM_PLAN_MODEL`, schema `analysis_plan`, strict). Static rules; the objective, `as_of`, the client's narrowed scope, glossary, tool catalogue and, on a re-plan, evidence and failure summaries go in `untrusted_block`s (I-8). Code then validates: known tools, valid inputs, dependencies that resolve without cycles, `compute` inputs whose step returns what the operation needs, new step ids, and steps, `ask_data` calls and estimated tokens within what the run has left. One re-prompt with the reasons, then `plan_invalid`. An empty plan with a `limitation` completes the run: "the data can't answer this" is an answer. |
 | Tools | `agent/tools/` | A registry of read-only tools (one with side effects is refused) with typed inputs and a closed error set. `describe_scope`: the client's scope and glossary. `ask_data`: a question (never SQL, I-1) through `QueryPipeline.run(explain=False)` in an audited session (`endpoint='agent'`, `run_id`, `step_id`, `request_id = run:<id>`). Its result must fit the step's expected roles (`period`, `segment`, `measure`; `contract.py`), or it is asked once more with the problem spelled out, then fails `contract_mismatch`. |
 | Evidence | `agent/tools/ask_data.py`, `agent/summary.py` | Each result is stored with the SQL that ran (row filters applied), assumptions, `truncated`, `source` (llm or cache), `executed_at`, scope and context fingerprints and `sql_model`, capped per run (`AGENT_MAX_EVIDENCE_BYTES`). Cached answers carry when they were computed (an older entry without that is a miss). The planner sees only bounded summaries: columns, roles, row count, exact min/max/sum, first and last rows. |
@@ -596,7 +596,7 @@ hold a request thread (PERF-2), and it must survive a restart.
 (3) A worker that leases rows from `agent.runs`.
 
 **Decision: option 3.** `POST /runs` inserts a `queued` row and returns
-`202`. `python -m ai_bi_analytics.agent.worker` (same image, its own
+`202`. `python -m agentic_data_analyst.agent.worker` (same image, its own
 compose service) claims runs with `FOR UPDATE SKIP LOCKED`, renews a
 lease by heartbeat, and resumes an expired lease from the last completed
 step. `AGENT_EXECUTION=inline` runs the same runner in-process for
@@ -672,19 +672,19 @@ aren't mounted and the worker won't start, so existing deployments don't
 change. Each agent phase ships as a `feat:` minor release. The rename is
 the 2.0.0.
 
-## Decision: rename the product, keep the import package (D-11)
+## Decision: rename the product and the import package (D-11)
 
 **Decision.** In the last phase, the repo, distribution, image and README
-become `agentic-data-analyst`. The import package stays `ai_bi_analytics`:
-renaming it would touch every file and make `git blame` useless, for a
-cosmetic gain.
+become `agentic-data-analyst`. The import package first kept its old name,
+`ai_bi_analytics`, as renaming it touches every file for a cosmetic gain.
 
-**Status.** Done (Phase 8, 2.0.0): the distribution, the default
-`APP_NAME`, the images, the compose project and the README are
-`agentic-data-analyst`; the GitHub repository follows on release.
-
-**Revisit when** the package is published under the new name and the old
-import path confuses users.
+**Status.** Done. 2.0.0 renamed the distribution, the default `APP_NAME`,
+the images, the compose project and the README; the GitHub repository
+followed. The import package followed in 2.1.1 as `agentic_data_analyst`,
+before anyone ran the platform: two names for one thing confused more than
+the rename cost, and there were no users' imports or MCP configs to break.
+Database, role and container names (`ai_bi_*`) and the `aibi.*` metric
+names are unchanged.
 
 ## Decision: an MCP server, no MCP client yet (D-12)
 

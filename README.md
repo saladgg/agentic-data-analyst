@@ -208,7 +208,7 @@ A load test (`make load-test`, a stub model taking 1 s per call) ran 20 runs fro
 
 ## Status
 
-Version 2 renames the project from `ai-bi-analytics` (D-11); the import package is still `ai_bi_analytics`, and the single-question API of 1.x is unchanged. How it got here, phase by phase: [docs/todos/](docs/todos/README.md). What isn't done: live-model evaluation (above), per-person identity and roles (a key is a client), and an MCP client (not planned; [why](docs/architecture.md#decision-an-mcp-server-no-mcp-client-yet-d-12)).
+Version 2 renames the project from `ai-bi-analytics` (D-11), and 2.1.1 its import package to `agentic_data_analyst`; the single-question API of 1.x is unchanged. How it got here, phase by phase: [docs/todos/](docs/todos/README.md). What isn't done: live-model evaluation (above), per-person identity and roles (a key is a client), and an MCP client (not planned; [why](docs/architecture.md#decision-an-mcp-server-no-mcp-client-yet-d-12)).
 
 ## License
 

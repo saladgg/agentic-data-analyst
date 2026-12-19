@@ -15,7 +15,7 @@
 --
 -- Then, as owner_role:
 --   AGENT_MIGRATION_DATABASE_URL=postgresql+psycopg2://<owner>@host/ai_bi_db \
---     python -m ai_bi_analytics.agent.migrate upgrade
+--     python -m agentic_data_analyst.agent.migrate upgrade
 -- And point the API and the worker at the role:
 --   AGENT_DATABASE_URL=postgresql+psycopg2://ai_bi_agent:<pw>@host/ai_bi_db
 --
