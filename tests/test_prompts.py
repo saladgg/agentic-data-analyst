@@ -7,11 +7,11 @@ import decimal
 import json
 
 import pytest
-from ai_bi_analytics.schemas.query import QueryRequest
-from ai_bi_analytics.services import explanation, nl_to_sql
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.prompting import untrusted_block
-from ai_bi_analytics.services.query_executor import QueryResult
+from agentic_data_analyst.schemas.query import QueryRequest
+from agentic_data_analyst.services import explanation, nl_to_sql
+from agentic_data_analyst.services.llm_client import LLMClient
+from agentic_data_analyst.services.prompting import untrusted_block
+from agentic_data_analyst.services.query_executor import QueryResult
 from pydantic import ValidationError
 
 from tests.fakes import FakeProvider, fake_openai_provider

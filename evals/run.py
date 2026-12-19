@@ -25,11 +25,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import redis
-from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.errors import AppError
-from ai_bi_analytics.db.session import build_engine
-from ai_bi_analytics.services.cache import ResultCache
-from ai_bi_analytics.services.llm_client import (
+from agentic_data_analyst.core.config import Settings
+from agentic_data_analyst.core.errors import AppError
+from agentic_data_analyst.db.session import build_engine
+from agentic_data_analyst.services.cache import ResultCache
+from agentic_data_analyst.services.llm_client import (
     ChatProvider,
     Completion,
     LLMClient,
@@ -37,11 +37,11 @@ from ai_bi_analytics.services.llm_client import (
     ResponseFormat,
     build_provider,
 )
-from ai_bi_analytics.services.pipeline import QueryPipeline
-from ai_bi_analytics.services.query_executor import QueryExecutor
-from ai_bi_analytics.services.schema_loader import SchemaProvider
-from ai_bi_analytics.services.semantic_context import SemanticContext
-from ai_bi_analytics.services.sql_validator import SQLGuard
+from agentic_data_analyst.services.pipeline import QueryPipeline
+from agentic_data_analyst.services.query_executor import QueryExecutor
+from agentic_data_analyst.services.schema_loader import SchemaProvider
+from agentic_data_analyst.services.semantic_context import SemanticContext
+from agentic_data_analyst.services.sql_validator import SQLGuard
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError

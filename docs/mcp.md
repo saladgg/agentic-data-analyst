@@ -40,7 +40,7 @@ Or in a project's `.mcp.json`, with the key taken from the environment:
 
 ### Over stdio, as a local process
 
-The MCP client starts `python -m ai_bi_analytics.mcp_server`, which connects
+The MCP client starts `python -m agentic_data_analyst.mcp_server`, which connects
 to the databases, Redis and the model provider with the same settings as
 the API (`.env`, or the environment), and acts as the client whose key is
 in `MCP_API_KEY`. It needs no `MCP_ENABLED`. It refuses to start without a
@@ -50,7 +50,7 @@ Claude Code, from a checkout:
 
 ```sh
 claude mcp add data-analyst -e MCP_API_KEY=<the client's key> -- \
-  uv --directory /path/to/agentic-data-analyst run python -m ai_bi_analytics.mcp_server
+  uv --directory /path/to/agentic-data-analyst run python -m agentic_data_analyst.mcp_server
 ```
 
 Claude Desktop (`claude_desktop_config.json`; give `uv` by its full path):
@@ -62,7 +62,7 @@ Claude Desktop (`claude_desktop_config.json`; give `uv` by its full path):
       "command": "/usr/local/bin/uv",
       "args": [
         "--directory", "/path/to/agentic-data-analyst",
-        "run", "python", "-m", "ai_bi_analytics.mcp_server"
+        "run", "python", "-m", "agentic_data_analyst.mcp_server"
       ],
       "env": { "MCP_API_KEY": "<the client's key>" }
     }
@@ -75,7 +75,7 @@ has the database URLs:
 
 ```sh
 claude mcp add data-analyst -- docker exec -i -e MCP_API_KEY=<key> ai_bi_api \
-  .venv/bin/python -m ai_bi_analytics.mcp_server
+  .venv/bin/python -m agentic_data_analyst.mcp_server
 ```
 
 ## Tools

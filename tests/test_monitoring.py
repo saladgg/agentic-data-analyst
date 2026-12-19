@@ -19,7 +19,7 @@ UNITS = {"s": "_seconds", "USD": "_USD"}
 
 def exported_names() -> set[str]:
     """OpenTelemetry names as Prometheus' OTLP receiver writes them."""
-    source = (ROOT / "ai_bi_analytics" / "core" / "metrics.py").read_text()
+    source = (ROOT / "agentic_data_analyst" / "core" / "metrics.py").read_text()
     names = set()
     for kind, name, unit in DECLARED.findall(source):
         base = name.replace(".", "_") + UNITS.get(unit, "")

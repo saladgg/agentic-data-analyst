@@ -13,8 +13,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from ai_bi_analytics.agent.budget import GuardedProvider, RunBudget
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.budget import GuardedProvider, RunBudget
+from agentic_data_analyst.agent.models import (
     Plan,
     PlanStep,
     RunStatus,
@@ -22,17 +22,17 @@ from ai_bi_analytics.agent.models import (
     StepStatus,
     single_question_plan,
 )
-from ai_bi_analytics.agent.report.models import Profile
-from ai_bi_analytics.agent.runner import trace_links
-from ai_bi_analytics.agent.store import NewRun
-from ai_bi_analytics.agent.tools import ToolError, ToolErrorCode
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.agent.report.models import Profile
+from agentic_data_analyst.agent.runner import trace_links
+from agentic_data_analyst.agent.store import NewRun
+from agentic_data_analyst.agent.tools import ToolError, ToolErrorCode
+from agentic_data_analyst.core.errors import (
     LLMUnavailableError,
     ReportNotFoundError,
     RunStoppedError,
 )
-from ai_bi_analytics.services.audit import AuditLog, audit_table
-from ai_bi_analytics.services.llm_client import LLMUsage
+from agentic_data_analyst.services.audit import AuditLog, audit_table
+from agentic_data_analyst.services.llm_client import LLMUsage
 from opentelemetry import propagate, trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from sqlalchemy import create_engine, select, update
@@ -836,7 +836,7 @@ def test_a_replan_sees_the_metrics_so_far(agent):
 
 def test_a_wrong_number_fails_the_run(agent, fake_llm, monkeypatch):
     """I-9: a run can't complete with a critical validation failure."""
-    from ai_bi_analytics.agent.tools import compute
+    from agentic_data_analyst.agent.tools import compute
 
     monkeypatch.setattr(compute, "percent", lambda part, whole: part)
     fake_llm.sql = FULL

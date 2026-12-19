@@ -4,7 +4,7 @@ CORS, security headers, a body size limit, and one error shape.
 """
 
 import pytest
-from ai_bi_analytics.main import create_app
+from agentic_data_analyst.main import create_app
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -306,7 +306,7 @@ def test_bodies_under_the_limit_pass(client, sample_products):
 def test_non_http_scopes_pass_through():
     import asyncio
 
-    from ai_bi_analytics.core.http_hygiene import (
+    from agentic_data_analyst.core.http_hygiene import (
         BodySizeLimitMiddleware,
         SecurityHeadersMiddleware,
     )

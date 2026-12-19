@@ -6,9 +6,9 @@ model.
 
     make demo-data      # SEED_DATABASE_URL: an owner role; default compose's
 
-Replaces those four tables in QUERYABLE_SCHEMA (default public), including
-the `products` table of example/gen_test_table_data.py. The read-only role
-can read them through the default privileges of example/readonly_role.sql.
+Replaces those four tables in QUERYABLE_SCHEMA (default public). The
+read-only role can read them through the default privileges of
+example/readonly_role.sql.
 """
 
 import os

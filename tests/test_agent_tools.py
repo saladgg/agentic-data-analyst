@@ -16,9 +16,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from ai_bi_analytics.agent.models import Column, Evidence, Step, StepStatus
-from ai_bi_analytics.agent.summary import summarise, summarise_failure
-from ai_bi_analytics.agent.tools import (
+from agentic_data_analyst.agent.models import Column, Evidence, Step, StepStatus
+from agentic_data_analyst.agent.summary import summarise, summarise_failure
+from agentic_data_analyst.agent.tools import (
     REPLANNABLE,
     AskData,
     DescribeScope,
@@ -29,26 +29,26 @@ from ai_bi_analytics.agent.tools import (
     default_registry,
     tool_error,
 )
-from ai_bi_analytics.agent.tools.ask_data import AskDataInput, json_value, rephrase
-from ai_bi_analytics.agent.tools.contract import (
+from agentic_data_analyst.agent.tools.ask_data import AskDataInput, json_value, rephrase
+from agentic_data_analyst.agent.tools.contract import (
     Expects,
     check_contract,
     column_types,
 )
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.core.errors import (
     AppError,
     QueryTimeoutError,
     RunStoppedError,
     UnsafeSQLError,
 )
-from ai_bi_analytics.schemas.query import QueryResponse
-from ai_bi_analytics.services.pipeline import RunRecord
-from ai_bi_analytics.services.semantic_context import SemanticContext
+from agentic_data_analyst.schemas.query import QueryResponse
+from agentic_data_analyst.services.pipeline import RunRecord
+from agentic_data_analyst.services.semantic_context import SemanticContext
 from pydantic import BaseModel, ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import OperationalError
 
-ROOT = Path(__file__).resolve().parents[1] / "ai_bi_analytics" / "agent"
+ROOT = Path(__file__).resolve().parents[1] / "agentic_data_analyst" / "agent"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 # ---------------------------------------------------------------------------
@@ -358,8 +358,8 @@ def test_describe_scope(settings):
 
 def test_describe_scope_shows_only_the_clients_narrowed_scope(settings):
     """A narrowed client never sees hidden tables, columns or values."""
-    from ai_bi_analytics.services.llm_client import LLMClient
-    from ai_bi_analytics.services.pipeline import QueryPipeline
+    from agentic_data_analyst.services.llm_client import LLMClient
+    from agentic_data_analyst.services.pipeline import QueryPipeline
 
     from tests.fakes import FakeProvider
     from tests.test_access_policy import SCOPE, policy
@@ -644,9 +644,9 @@ FORBIDDEN_MODULES = (
     "sqlalchemy",
     "psycopg",
     "psycopg2",
-    "ai_bi_analytics.services.query_executor",
-    "ai_bi_analytics.services.sql_validator",
-    "ai_bi_analytics.db",
+    "agentic_data_analyst.services.query_executor",
+    "agentic_data_analyst.services.sql_validator",
+    "agentic_data_analyst.db",
 )
 
 
@@ -692,10 +692,10 @@ def test_tools_and_planner_cannot_reach_the_database(path):
     # These may name the session type and translate driver errors; the
     # MCP server also builds the engine's sessions (its stdio process).
     allowed = (
-        {"sqlalchemy.exc", "sqlalchemy.orm", "ai_bi_analytics.db.errors"}
+        {"sqlalchemy.exc", "sqlalchemy.orm", "agentic_data_analyst.db.errors"}
         if path.name == "base.py" or path.parent == MCP
         else set()
     )
     if path.name == "__main__.py":
-        allowed.add("ai_bi_analytics.db.session")
+        allowed.add("agentic_data_analyst.db.session")
     assert bad <= allowed, f"{path.name} imports {sorted(bad - allowed)}"

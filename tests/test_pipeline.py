@@ -6,9 +6,9 @@ answers (PERF-2, ARCH-3), and the schema cache (PERF-1).
 import logging
 
 import pytest
-from ai_bi_analytics.api.deps import get_llm
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.schema_loader import QueryScope, SchemaProvider
+from agentic_data_analyst.api.deps import get_llm
+from agentic_data_analyst.services.llm_client import LLMClient
+from agentic_data_analyst.services.schema_loader import QueryScope, SchemaProvider
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
@@ -40,7 +40,7 @@ def test_assumptions_are_returned(client, sample_products, fake_llm):
 
 
 def test_token_usage_is_logged(client, sample_products, caplog):
-    with caplog.at_level(logging.INFO, logger="ai_bi_analytics.services.pipeline"):
+    with caplog.at_level(logging.INFO, logger="agentic_data_analyst.services.pipeline"):
         ask(client)
 
     record = next(r for r in caplog.records if r.getMessage() == "Query executed")
@@ -120,7 +120,7 @@ class Clock:
 @pytest.fixture()
 def counting_db(monkeypatch):
     """A SQLite session whose introspection calls are counted."""
-    from ai_bi_analytics.services import schema_loader
+    from agentic_data_analyst.services import schema_loader
 
     engine = create_engine("sqlite://")
     with engine.begin() as conn:

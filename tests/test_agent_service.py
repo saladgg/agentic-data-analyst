@@ -8,24 +8,24 @@ import logging
 from datetime import date
 
 import pytest
-from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.service import (
+from agentic_data_analyst.agent import migrate
+from agentic_data_analyst.agent.service import (
     assert_agent_role_is_safe,
     build_agent_engine,
     request_hash,
 )
-from ai_bi_analytics.agent.store import agent_tables
-from ai_bi_analytics.core.request_context import (
+from agentic_data_analyst.agent.store import agent_tables
+from agentic_data_analyst.core.request_context import (
     ContextLogFilter,
     bind_run,
     get_request_id,
     get_run_context,
 )
-from ai_bi_analytics.core.startup_checks import (
+from agentic_data_analyst.core.startup_checks import (
     UnsafeConfigurationError,
     check_agent_settings,
 )
-from ai_bi_analytics.db.session import UnsafeDatabaseRoleError
+from agentic_data_analyst.db.session import UnsafeDatabaseRoleError
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
@@ -120,7 +120,7 @@ def test_request_hash_binds_objective_and_date():
 
 
 def test_resources_build_the_agent_when_enabled(tmp_path):
-    from ai_bi_analytics.resources import build_resources
+    from agentic_data_analyst.resources import build_resources
 
     cfg = make_settings(
         AGENT_ENABLED="true",

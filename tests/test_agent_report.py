@@ -13,8 +13,8 @@ from decimal import Decimal
 from html.parser import HTMLParser
 
 import pytest
-from ai_bi_analytics.agent.findings import assemble
-from ai_bi_analytics.agent.models import (
+from agentic_data_analyst.agent.findings import assemble
+from agentic_data_analyst.agent.models import (
     Caveat,
     Plan,
     PlanPeriod,
@@ -23,10 +23,10 @@ from ai_bi_analytics.agent.models import (
     Step,
     StepStatus,
 )
-from ai_bi_analytics.agent.report import build as build_module
-from ai_bi_analytics.agent.report.build import build_report, for_profile
-from ai_bi_analytics.agent.report.charts import CONTEXT, MAX_BARS, PALETTE
-from ai_bi_analytics.agent.report.checks import (
+from agentic_data_analyst.agent.report import build as build_module
+from agentic_data_analyst.agent.report.build import build_report, for_profile
+from agentic_data_analyst.agent.report.charts import CONTEXT, MAX_BARS, PALETTE
+from agentic_data_analyst.agent.report.checks import (
     Vocabulary,
     check_complete,
     coverage,
@@ -34,16 +34,16 @@ from ai_bi_analytics.agent.report.checks import (
     text_problems,
     warnings_in,
 )
-from ai_bi_analytics.agent.report.facts import ReportFacts
-from ai_bi_analytics.agent.report.format import cell, label, number, period_name
-from ai_bi_analytics.agent.report.models import (
+from agentic_data_analyst.agent.report.facts import ReportFacts
+from agentic_data_analyst.agent.report.format import cell, label, number, period_name
+from agentic_data_analyst.agent.report.models import (
     PROFILES,
     ModelIds,
     Profile,
     Report,
     SectionKey,
 )
-from ai_bi_analytics.agent.report.narrator import (
+from agentic_data_analyst.agent.report.narrator import (
     NARRATIVE_FORMAT,
     Narration,
     NarrationRequest,
@@ -51,11 +51,11 @@ from ai_bi_analytics.agent.report.narrator import (
     parse_narrative,
     problems_in,
 )
-from ai_bi_analytics.agent.report.render import render_html, render_markdown
-from ai_bi_analytics.agent.report.render.html import CSP, DRAW, SCRIPTS
-from ai_bi_analytics.agent.report.render.markdown import escape
-from ai_bi_analytics.agent.tools import StepResult
-from ai_bi_analytics.services.llm_client import LLMClient, LLMUsage
+from agentic_data_analyst.agent.report.render import render_html, render_markdown
+from agentic_data_analyst.agent.report.render.html import CSP, DRAW, SCRIPTS
+from agentic_data_analyst.agent.report.render.markdown import escape
+from agentic_data_analyst.agent.tools import StepResult
+from agentic_data_analyst.services.llm_client import LLMClient, LLMUsage
 
 from tests.fakes import FakeProvider, narrative_json
 from tests.test_agent_compute import CHANGE, THREE, by_country, monthly, result, run

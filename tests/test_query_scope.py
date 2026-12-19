@@ -3,14 +3,14 @@ Query scope: what the LLM sees and what the guard lets run (audit SEC-7).
 """
 
 import pytest
-from ai_bi_analytics.core.config import Settings
-from ai_bi_analytics.core.startup_checks import (
+from agentic_data_analyst.core.config import Settings
+from agentic_data_analyst.core.startup_checks import (
     UnsafeConfigurationError,
     check_query_scope,
 )
-from ai_bi_analytics.db.session import build_engine_kwargs
-from ai_bi_analytics.services.schema_loader import QueryScope, load_query_scope
-from ai_bi_analytics.services.sql_validator import UnsafeSQLError, validate_sql
+from agentic_data_analyst.db.session import build_engine_kwargs
+from agentic_data_analyst.services.schema_loader import QueryScope, load_query_scope
+from agentic_data_analyst.services.sql_validator import UnsafeSQLError, validate_sql
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
@@ -208,7 +208,7 @@ def test_no_redactions_means_no_redaction_checks():
 
 
 def test_llm_key_required_outside_dev():
-    from ai_bi_analytics.core.startup_checks import check_llm_configured
+    from agentic_data_analyst.core.startup_checks import check_llm_configured
 
     with pytest.raises(UnsafeConfigurationError, match="OPENAI_API_KEY"):
         check_llm_configured(make_settings(ENV="production"))
@@ -217,7 +217,7 @@ def test_llm_key_required_outside_dev():
 
 
 def test_missing_llm_key_only_warns_in_dev(caplog):
-    from ai_bi_analytics.core.startup_checks import check_llm_configured
+    from agentic_data_analyst.core.startup_checks import check_llm_configured
 
     check_llm_configured(make_settings(ENV="development"))
 

@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from ai_bi_analytics.services.llm_client import LLMUsage, ResponseFormat
+from agentic_data_analyst.services.llm_client import LLMUsage, ResponseFormat
 from evals import run as runner
 from evals.scoring import MAX_COLUMNS_SEARCHED, normalise, rows_match
 

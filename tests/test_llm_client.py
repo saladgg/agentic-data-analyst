@@ -10,9 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx2
 import openai
 import pytest
-from ai_bi_analytics.core.errors import LLMUnavailableError
-from ai_bi_analytics.services import llm_client
-from ai_bi_analytics.services.llm_client import (
+from agentic_data_analyst.core.errors import LLMUnavailableError
+from agentic_data_analyst.services import llm_client
+from agentic_data_analyst.services.llm_client import (
     LLMClient,
     LLMUsage,
     OpenAIProvider,
@@ -21,13 +21,13 @@ from ai_bi_analytics.services.llm_client import (
     register_provider,
     registered_providers,
 )
-from ai_bi_analytics.services.nl_to_sql import (
+from agentic_data_analyst.services.nl_to_sql import (
     MAX_ASSUMPTION_LENGTH,
     MAX_ASSUMPTIONS,
     SQLAnswer,
     parse_sql_response,
 )
-from ai_bi_analytics.services.query_executor import QueryResult
+from agentic_data_analyst.services.query_executor import QueryResult
 from pydantic import SecretStr
 
 from tests.fakes import FakeProvider, fake_openai_provider

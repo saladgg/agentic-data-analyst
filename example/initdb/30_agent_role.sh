@@ -2,7 +2,7 @@
 # Runs once, on first start of the compose Postgres container (empty
 # volume), after 20_audit_role.sh. Creates the agent schema and the role
 # the API and the worker keep analysis runs as. The tables come from the
-# `migrate` compose service (python -m ai_bi_analytics.agent.migrate).
+# `migrate` compose service (python -m agentic_data_analyst.agent.migrate).
 set -euo pipefail
 
 psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \

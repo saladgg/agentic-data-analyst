@@ -50,7 +50,7 @@ so everything below applies to them too.
 Cross-cutting:  structured logging  •  OpenTelemetry traces and metrics
 ```
 
-The pipeline lives in [`services/pipeline.py`](../ai_bi_analytics/services/pipeline.py); the route only wires it up. MCP's `ask_data` and each data step of an analysis run go through the same pipeline. [docs/architecture.md](architecture.md) covers the wiring, the LLM layer, caching, and why the request path is synchronous.
+The pipeline lives in [`services/pipeline.py`](../agentic_data_analyst/services/pipeline.py); the route only wires it up. MCP's `ask_data` and each data step of an analysis run go through the same pipeline. [docs/architecture.md](architecture.md) covers the wiring, the LLM layer, caching, and why the request path is synchronous.
 
 ## What keeps it safe and cheap
 
@@ -95,10 +95,10 @@ SQL generation asks the model for JSON against a strict schema: the query, the t
 Identical questions reuse prior responses, ignoring case and whitespace. The key also covers a fingerprint of the query scope, the SQL model and the row cap, so a schema or configuration change never serves a stale answer. The TTL is `CACHE_TTL_SECONDS` (default 5 minutes). This cuts LLM spend and trims p95 latency on repeated dashboard-style traffic. The cache is an optimisation, not a dependency: if Redis errors, the request proceeds uncached and the error is logged and counted.
 
 ### Sliding-window rate limiting
-Implemented as a Redis Lua script ([`ai_bi_analytics/core/lua/sliding_window_rate_limit.lua`](../ai_bi_analytics/core/lua/sliding_window_rate_limit.lua)) so the check-and-record is atomic across replicas and uses the Redis server's clock. Default policy: 5 requests per minute per client (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`), keyed on the authenticated client id. `X-Forwarded-For` is honoured only from proxies listed in uvicorn's `FORWARDED_ALLOW_IPS`. Responses carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and 429s carry `Retry-After`. If Redis is unreachable the limiter fails closed by default (503), which keeps LLM spend bounded; `RATE_LIMIT_FAIL_OPEN=true` serves requests unthrottled instead.
+Implemented as a Redis Lua script ([`agentic_data_analyst/core/lua/sliding_window_rate_limit.lua`](../agentic_data_analyst/core/lua/sliding_window_rate_limit.lua)) so the check-and-record is atomic across replicas and uses the Redis server's clock. Default policy: 5 requests per minute per client (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`), keyed on the authenticated client id. `X-Forwarded-For` is honoured only from proxies listed in uvicorn's `FORWARDED_ALLOW_IPS`. Responses carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and 429s carry `Retry-After`. If Redis is unreachable the limiter fails closed by default (503), which keeps LLM spend bounded; `RATE_LIMIT_FAIL_OPEN=true` serves requests unthrottled instead.
 
 ### Observability
-- **Structured logs** ([`core/logging_config.py`](../ai_bi_analytics/core/logging_config.py)):
+- **Structured logs** ([`core/logging_config.py`](../agentic_data_analyst/core/logging_config.py)):
   - JSON (one object per line) outside development, readable text in development.
   - Every line carries `request_id`, `trace_id` and `span_id`, plus structured fields such as `sql`, `row_count` and `client_id`.
   - Questions are logged as a hash and length unless `LOG_QUESTIONS=true`, since they can contain sensitive text.
@@ -118,7 +118,7 @@ Implemented as a Redis Lua script ([`ai_bi_analytics/core/lua/sliding_window_rat
 Point `OTEL_EXPORTER_OTLP_ENDPOINT` at an OpenTelemetry Collector (or any OTLP backend: Grafana Alloy, Tempo/Mimir, Honeycomb, …). With `OTEL_ENABLED=false` the instrumentation does nothing.
 
 ### API-key auth
-Each client sends its own key in the `x-api-key` header. The server stores only SHA-256 hashes (`API_KEYS=client_id:hash,...`), compares in constant time against every entry, and identifies the caller for rate limiting and logs. To rotate a key, list the new entry next to the old one, then remove the old. Missing or unknown keys get `401`. Generate a key with `make api-key CLIENT=<id>`. See [`core/security.py`](../ai_bi_analytics/core/security.py). Suitable for internal and service-to-service use; swap in OAuth/JWT for end-user auth.
+Each client sends its own key in the `x-api-key` header. The server stores only SHA-256 hashes (`API_KEYS=client_id:hash,...`), compares in constant time against every entry, and identifies the caller for rate limiting and logs. To rotate a key, list the new entry next to the old one, then remove the old. Missing or unknown keys get `401`. Generate a key with `make api-key CLIENT=<id>`. See [`core/security.py`](../agentic_data_analyst/core/security.py). Suitable for internal and service-to-service use; swap in OAuth/JWT for end-user auth.
 
 ## Endpoints
 

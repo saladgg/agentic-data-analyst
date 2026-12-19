@@ -71,7 +71,7 @@ def register() -> None:
     import json
     from types import SimpleNamespace
 
-    from ai_bi_analytics.services.llm_client import (
+    from agentic_data_analyst.services.llm_client import (
         Completion,
         LLMUsage,
         register_provider,
@@ -147,7 +147,7 @@ def main() -> None:
     configure(database_url)
 
     import uvicorn
-    from ai_bi_analytics.agent import migrate
+    from agentic_data_analyst.agent import migrate
     from evals import dataset
     from fakeredis import TcpFakeServer
     from sqlalchemy import create_engine, text
@@ -162,7 +162,7 @@ def main() -> None:
     redis = TcpFakeServer(("127.0.0.1", REDIS_PORT), server_type="redis")
     Thread(target=redis.serve_forever, daemon=True).start()
     register()
-    uvicorn.run("ai_bi_analytics.main:app", host="127.0.0.1", port=PORT)
+    uvicorn.run("agentic_data_analyst.main:app", host="127.0.0.1", port=PORT)
 
 
 if __name__ == "__main__":

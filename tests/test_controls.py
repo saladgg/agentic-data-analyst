@@ -8,32 +8,32 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from ai_bi_analytics.api.deps import get_audit_log, get_cursor_signer
-from ai_bi_analytics.core.errors import (
+from agentic_data_analyst.api.deps import get_audit_log, get_cursor_signer
+from agentic_data_analyst.core.errors import (
     BudgetExceededError,
     InvalidCursorError,
     QueryTooExpensiveError,
 )
-from ai_bi_analytics.core.startup_checks import (
+from agentic_data_analyst.core.startup_checks import (
     UnsafeConfigurationError,
     check_operational_settings,
 )
-from ai_bi_analytics.resources import build_cursor_signer
-from ai_bi_analytics.services.audit import (
+from agentic_data_analyst.resources import build_cursor_signer
+from agentic_data_analyst.services.audit import (
     AuditLog,
     audit_table,
     build_audit_log,
     outcome_code,
 )
-from ai_bi_analytics.services.budget import KEY_TTL_SECONDS, SpendBudget
-from ai_bi_analytics.services.cursors import Cursor, CursorSigner
-from ai_bi_analytics.services.query_executor import (
+from agentic_data_analyst.services.budget import KEY_TTL_SECONDS, SpendBudget
+from agentic_data_analyst.services.cursors import Cursor, CursorSigner
+from agentic_data_analyst.services.query_executor import (
     CostLimits,
     QueryExecutor,
     execute_query,
 )
-from ai_bi_analytics.services.schema_loader import QueryScope
-from ai_bi_analytics.services.sql_validator import SQLGuard
+from agentic_data_analyst.services.schema_loader import QueryScope
+from agentic_data_analyst.services.sql_validator import SQLGuard
 from pydantic import SecretStr, ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, select
@@ -130,7 +130,7 @@ def test_budget_overrides_parse_from_env():
 
 
 def test_pipeline_without_budget_explains_cached_answers(app, client, sample_products):
-    from ai_bi_analytics.api.deps import get_spend_budget
+    from agentic_data_analyst.api.deps import get_spend_budget
 
     app.dependency_overrides[get_spend_budget] = lambda: None
     client.post("/api/v1/query", json={"question": "show all", "explain": False})
@@ -327,8 +327,8 @@ def test_query_with_its_own_limit_pages_within_it(client, sample_products, fake_
 def test_cached_answers_get_a_fresh_cursor_per_client(
     app, client, sample_products, fake_llm
 ):
-    from ai_bi_analytics.api.deps import verify_api_key
-    from ai_bi_analytics.core.security import Principal
+    from agentic_data_analyst.api.deps import verify_api_key
+    from agentic_data_analyst.core.security import Principal
 
     fake_llm.sql = "SELECT name FROM products ORDER BY name"
     mine = ask(client, limit=2, explain=False)
@@ -461,7 +461,7 @@ def test_disabled_gate_skips_explain():
 def test_expensive_queries_are_fed_back_for_self_correction(
     client, app, sample_products, fake_llm, monkeypatch
 ):
-    from ai_bi_analytics.services import pipeline
+    from agentic_data_analyst.services import pipeline
 
     calls = []
 

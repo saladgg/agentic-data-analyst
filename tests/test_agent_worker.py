@@ -8,9 +8,13 @@ import threading
 import time
 from datetime import date
 
-from ai_bi_analytics.agent.models import RunStatus
-from ai_bi_analytics.agent.store import NewRun
-from ai_bi_analytics.agent.worker import install_signal_handlers, main, worker_owner
+from agentic_data_analyst.agent.models import RunStatus
+from agentic_data_analyst.agent.store import NewRun
+from agentic_data_analyst.agent.worker import (
+    install_signal_handlers,
+    main,
+    worker_owner,
+)
 
 
 def queue(agent, objective="Which products do we sell?"):

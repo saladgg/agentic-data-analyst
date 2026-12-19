@@ -10,11 +10,11 @@ from fractions import Fraction
 from typing import Any
 
 import pytest
-from ai_bi_analytics.agent.models import Caveat, Column, Metric, Undefined, Unit
-from ai_bi_analytics.agent.tools import StepResult, ToolError, ToolErrorCode
-from ai_bi_analytics.agent.tools import compute as module
-from ai_bi_analytics.agent.tools.compute import Compute, ComputeInput
-from ai_bi_analytics.agent.validation import Reference, _agrees
+from agentic_data_analyst.agent.models import Caveat, Column, Metric, Undefined, Unit
+from agentic_data_analyst.agent.tools import StepResult, ToolError, ToolErrorCode
+from agentic_data_analyst.agent.tools import compute as module
+from agentic_data_analyst.agent.tools.compute import Compute, ComputeInput
+from agentic_data_analyst.agent.validation import Reference, _agrees
 from pydantic import ValidationError
 
 from tests.test_agent_tools import NOW, FakePipeline, evidence, make_ctx

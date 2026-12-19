@@ -17,7 +17,6 @@ during local development or demos.
 | [access_policy.toml](access_policy.toml) | An example `ACCESS_POLICY_FILE`: per-client tables, redacted columns and row filters. |
 | [monitoring/](monitoring) | A Grafana dashboard and Prometheus alert rules for analysis runs (`aibi.agent.*`). |
 | [db_user_setup.py](db_user_setup.py) | Create the database, an owner role, and the read-only role on a **host-installed** Postgres (uses `sudo -u postgres psql`). |
-| [gen_test_table_data.py](gen_test_table_data.py) | Create a `products` table and populate it with ~1,000 rows of fake data via SQLAlchemy + Faker. |
 
 ## Four roles, on purpose
 
@@ -48,7 +47,8 @@ the `agent` schema. The owner runs the migrations (`make migrate`, with
   empty volume**, the `ai_bi_readonly` / `readonly_pwd` role, the `ai_bi_audit_writer` /
   `audit_pwd` audit role and the `ai_bi_agent` / `agent_pwd` agent role; the
   `migrate` service then creates the agent tables. Point the API at
-  `ai_bi_readonly` and run `gen_test_table_data.py` (which uses the owner).
+  `ai_bi_readonly` and load sample data with `make demo-data` (which uses
+  the owner).
 
   Already had a `postgres_data` volume before this change? The init script
   won't re-run; either `make docker-down` (wipes the volume) or create the
@@ -67,7 +67,7 @@ the `agent` schema. The owner runs the migrations (`make migrate`, with
     -v ro_user=ai_bi_readonly < example/agent_role.sql
   ```
 - **Postgres installed natively on your host** → run `db_user_setup.py` first
-  to create the database and both roles, then `gen_test_table_data.py` with
+  to create the database and both roles, then `make demo-data` with
   `SEED_DATABASE_URL` pointing at the owner role.
 
 ## Prerequisites
@@ -94,41 +94,35 @@ The defaults are for local development only. The script is idempotent:
 re-running it re-applies privileges and rotates both passwords. Values are
 passed to `psql` as variables, never formatted into SQL.
 
-## 2. Seed the `products` table
+## 2. Load sample data
 
 ```bash
-python example/gen_test_table_data.py
+make demo-data
 ```
 
-The script connects with `SEED_DATABASE_URL` (an **owner** role — seeding
-writes). The default is:
+It loads the demo shop that the README's example uses (`customers`,
+`products`, `orders` and `order_items`, from
+[evals/dataset.py](../evals/dataset.py)) into `QUERYABLE_SCHEMA` (default
+`public`), replacing those four tables. It connects with
+`SEED_DATABASE_URL` (an **owner** role, since seeding writes). The default is:
 
 ```
 postgresql+psycopg2://test_user:test_pwd@localhost:5433/ai_bi_db
 ```
 
 Port `5433` matches the host-side mapping for the dockerized Postgres in
-[docker-compose.yml](../docker-compose.yml) (`5433:5432`). Set `SEED_DATABASE_URL` if:
+[docker-compose.yml](../docker-compose.yml). Set `SEED_DATABASE_URL` if:
 
 - you ran `db_user_setup.py` against a host Postgres → use `ai_bi_owner:<pw>@localhost:5432/ai_bi_db`,
-- you changed credentials in `docker-compose.yml`,
+- you changed credentials or `POSTGRES_HOST_PORT`,
 - or you are pointing at a remote database.
-
-The script:
-
-1. Creates the `products` table if it does not exist (`id`, `name`, `category`, `revenue`).
-2. Generates 1,000 fake products across 20 categories and 16 brands.
-3. Bulk-inserts them in a single transaction.
-
-To reset the table on each run, uncomment the `clear_table_if_exists(session)`
-call inside `main()`.
 
 ## Verifying the seed
 
 ```bash
 # Dockerized Postgres
 docker exec -it ai_bi_postgres psql -U test_user -d ai_bi_db -c \
-  "SELECT category, COUNT(*) FROM products GROUP BY category ORDER BY 2 DESC LIMIT 5;"
+  "SELECT category, COUNT(*) FROM products GROUP BY category ORDER BY 2 DESC;"
 ```
 
 You can then issue a natural-language query against the running API, e.g.

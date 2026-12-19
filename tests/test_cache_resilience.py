@@ -3,7 +3,7 @@ Cache and rate-limiter behaviour when Redis misbehaves (audit PERF-3).
 """
 
 import pytest
-from ai_bi_analytics.services.cache import (
+from agentic_data_analyst.services.cache import (
     ResultCache,
     generate_cache_key,
     normalise_question,

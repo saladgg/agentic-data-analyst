@@ -6,12 +6,12 @@ tests/integration/test_postgres_readonly.py.
 """
 
 import pytest
-from ai_bi_analytics.db.session import (
+from agentic_data_analyst.db.session import (
     UnsafeDatabaseRoleError,
     assert_database_role_is_safe,
     build_engine_kwargs,
 )
-from ai_bi_analytics.services.query_executor import execute_query
+from agentic_data_analyst.services.query_executor import execute_query
 
 PG_URL = "postgresql+psycopg2://u:p@localhost:5432/db"
 
@@ -119,7 +119,7 @@ def test_role_check_warns_when_unverifiable_in_dev(caplog):
 
 
 def test_lifespan_runs_role_check(raw_app, resources, settings, monkeypatch):
-    import ai_bi_analytics.main as main_mod
+    import agentic_data_analyst.main as main_mod
     from fastapi.testclient import TestClient
 
     calls = []
@@ -182,8 +182,8 @@ def test_postgres_pool_is_sized_from_settings():
 
 
 def test_build_resources_wires_every_client(monkeypatch):
-    from ai_bi_analytics.core.config import Settings
-    from ai_bi_analytics.resources import build_resources
+    from agentic_data_analyst.core.config import Settings
+    from agentic_data_analyst.resources import build_resources
     from pydantic import SecretStr
 
     cfg = Settings(

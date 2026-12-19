@@ -9,13 +9,13 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from ai_bi_analytics.agent.models import RunStatus, TaskUsage
-from ai_bi_analytics.agent.store import PURGE_BATCH, NewRun
-from ai_bi_analytics.core import metrics
-from ai_bi_analytics.core.config import ModelPrice
-from ai_bi_analytics.core.errors import LLMUnavailableError
-from ai_bi_analytics.core.logging_config import JsonFormatter
-from ai_bi_analytics.core.retry import MAX_BACKOFF_SECONDS, backoff_seconds
+from agentic_data_analyst.agent.models import RunStatus, TaskUsage
+from agentic_data_analyst.agent.store import PURGE_BATCH, NewRun
+from agentic_data_analyst.core import metrics
+from agentic_data_analyst.core.config import ModelPrice
+from agentic_data_analyst.core.errors import LLMUnavailableError
+from agentic_data_analyst.core.logging_config import JsonFormatter
+from agentic_data_analyst.core.retry import MAX_BACKOFF_SECONDS, backoff_seconds
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError

@@ -73,21 +73,21 @@ Issues = "https://github.com/saladgg/agentic-data-analyst/issues"
 
 
 [tool.setuptools.packages.find]
-include = ["ai_bi_analytics*"]
+include = ["agentic_data_analyst*"]
 
 [tool.setuptools.package-data]
-ai_bi_analytics = ["core/lua/*.lua", "agent/migrations/script.py.mako", "agent/report/render/templates/*.j2"]
+agentic_data_analyst = ["core/lua/*.lua", "agent/migrations/script.py.mako", "agent/report/render/templates/*.j2"]
 
 [tool.ruff]
 include = [
-    "ai_bi_analytics/**/*.py",
+    "agentic_data_analyst/**/*.py",
     "tests/**/*.py",
     "example/**/*.py",
     "evals/**/*.py",
     "scripts/**/*.py",
     "web/e2e/**/*.py",
 ]
-src = ["ai_bi_analytics"]
+src = ["agentic_data_analyst"]
 
 [tool.ruff.lint]
 # S = flake8-bandit security rules (audit CI-1's SAST item).
@@ -111,7 +111,7 @@ line-ending = "auto"
 [tool.mypy]
 plugins = "pydantic.mypy"
 python_version = "3.14"
-files = ["ai_bi_analytics", "tests", "example", "evals", "scripts", "web/e2e"]
+files = ["agentic_data_analyst", "tests", "example", "evals", "scripts", "web/e2e"]
 explicit_package_bases = true
 disable_error_code = [
   "var-annotated", "import-untyped",
@@ -123,7 +123,7 @@ disable_error_code = [
 # Coverage is a hard gate: line AND branch coverage must stay at 100%.
 # Running a subset of tests locally will trip it; pass --no-cov for that.
 addopts = """
-    --cov=ai_bi_analytics
+    --cov=agentic_data_analyst
     --cov=evals
     --cov-branch
     --cov-report=term-missing
@@ -139,7 +139,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["ai_bi_analytics", "evals"]
+source = ["agentic_data_analyst", "evals"]
 
 [tool.coverage.report]
 fail_under = 100

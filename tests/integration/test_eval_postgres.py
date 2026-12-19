@@ -7,8 +7,8 @@ its own schema, so it needs a writable role).
 import os
 
 import pytest
-from ai_bi_analytics.db.session import build_engine
-from ai_bi_analytics.services.schema_loader import load_query_scope
+from agentic_data_analyst.db.session import build_engine
+from agentic_data_analyst.services.schema_loader import load_query_scope
 from evals import run as runner
 from sqlalchemy.orm import Session
 

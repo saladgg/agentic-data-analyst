@@ -1,6 +1,6 @@
 # Per-client scoping (ACCESS_POLICY_FILE): what each API client may query,
 # within the global QUERYABLE_TABLES / REDACTED_COLUMNS. Client ids are the
-# ones in API_KEYS. See ai_bi_analytics/services/access_policy.py.
+# ones in API_KEYS. See agentic_data_analyst/services/access_policy.py.
 
 # Clients not listed below. Without a [default] section they get the
 # whole global scope.

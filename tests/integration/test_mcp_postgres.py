@@ -18,16 +18,16 @@ import anyio
 import fakeredis
 import httpx2
 import pytest
-from ai_bi_analytics.agent import migrate
-from ai_bi_analytics.agent.service import build_agent_services
-from ai_bi_analytics.agent.store import NewRun
-from ai_bi_analytics.core.security import hash_api_key
-from ai_bi_analytics.db.session import build_engine
-from ai_bi_analytics.main import create_app
-from ai_bi_analytics.resources import Resources
-from ai_bi_analytics.services.audit import build_audit_log
-from ai_bi_analytics.services.llm_client import LLMClient
-from ai_bi_analytics.services.schema_loader import SchemaProvider
+from agentic_data_analyst.agent import migrate
+from agentic_data_analyst.agent.service import build_agent_services
+from agentic_data_analyst.agent.store import NewRun
+from agentic_data_analyst.core.security import hash_api_key
+from agentic_data_analyst.db.session import build_engine
+from agentic_data_analyst.main import create_app
+from agentic_data_analyst.resources import Resources
+from agentic_data_analyst.services.audit import build_audit_log
+from agentic_data_analyst.services.llm_client import LLMClient
+from agentic_data_analyst.services.schema_loader import SchemaProvider
 from evals import dataset
 from evals.agent_run import AgentReplayProvider, load_agent_cases
 from mcp import Client, StdioServerParameters
@@ -191,7 +191,7 @@ def test_an_mcp_client_investigates_the_milestone_question(app, owner):
 
 def test_a_stdio_process_is_its_keys_client(owner):
     agent = create_engine(AGENT_URL)  # type: ignore[arg-type]
-    from ai_bi_analytics.agent.store import RunStore
+    from agentic_data_analyst.agent.store import RunStore
 
     store = RunStore(agent, "agent", lease_seconds=60)
     acme_run, _ = store.create_run(
@@ -200,7 +200,7 @@ def test_a_stdio_process_is_its_keys_client(owner):
     agent.dispose()
     server = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "ai_bi_analytics.mcp_server"],
+        args=["-m", "agentic_data_analyst.mcp_server"],
         env={
             "PATH": os.environ["PATH"],
             "SKIP_DOTENV": "1",

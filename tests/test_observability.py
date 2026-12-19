@@ -12,17 +12,17 @@ import sys
 
 import openai
 import pytest
-from ai_bi_analytics.core import telemetry
-from ai_bi_analytics.core.logging_config import JsonFormatter, build_logging_config
-from ai_bi_analytics.core.request_context import ContextLogFilter
-from ai_bi_analytics.core.telemetry import (
+from agentic_data_analyst.core import telemetry
+from agentic_data_analyst.core.logging_config import JsonFormatter, build_logging_config
+from agentic_data_analyst.core.request_context import ContextLogFilter
+from agentic_data_analyst.core.telemetry import (
     SERVICE_VERSION,
     build_resource,
     flush_telemetry,
     otlp_exporters,
     setup_telemetry,
 )
-from ai_bi_analytics.services.pipeline import question_log_fields
+from agentic_data_analyst.services.pipeline import question_log_fields
 from opentelemetry import trace
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from pydantic import ValidationError

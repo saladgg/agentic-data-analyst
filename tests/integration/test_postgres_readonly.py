@@ -13,12 +13,12 @@ The read-only role must have been created with example/readonly_role.sql
 import os
 
 import pytest
-from ai_bi_analytics.db.session import (
+from agentic_data_analyst.db.session import (
     UnsafeDatabaseRoleError,
     assert_database_role_is_safe,
     build_engine_kwargs,
 )
-from ai_bi_analytics.services.query_executor import execute_query
+from agentic_data_analyst.services.query_executor import execute_query
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -158,7 +158,7 @@ def test_superuser_fails_startup_check():
 def test_guard_canonical_sql_executes_on_postgres(readonly_session, sql, expected):
     """The guard executes SQL regenerated from its AST; it must stay valid
     Postgres with the same meaning as the model's original query."""
-    from ai_bi_analytics.services.sql_validator import validate_sql
+    from agentic_data_analyst.services.sql_validator import validate_sql
 
     canonical = validate_sql(sql, allowed_tables={TABLE})
 
@@ -220,9 +220,9 @@ def scoped_session(analytics_schema):
 
 
 def test_scope_and_guard_on_dedicated_schema(scoped_session, analytics_schema):
-    from ai_bi_analytics.core.config import Settings
-    from ai_bi_analytics.services.schema_loader import load_query_scope
-    from ai_bi_analytics.services.sql_validator import validate_sql
+    from agentic_data_analyst.core.config import Settings
+    from agentic_data_analyst.services.schema_loader import load_query_scope
+    from agentic_data_analyst.services.sql_validator import validate_sql
 
     cfg = Settings(
         _env_file=None,
@@ -281,7 +281,7 @@ def test_column_privileges_enforce_redaction_in_postgres(
 def test_row_cap_truncates_on_postgres(readonly_session):
     """Audit SEC-5: the guard's LIMIT stops Postgres at cap + 1 rows and
     the executor reports truncation."""
-    from ai_bi_analytics.services.sql_validator import validate_sql
+    from agentic_data_analyst.services.sql_validator import validate_sql
 
     sql = validate_sql(
         f"SELECT id FROM {TABLE} ORDER BY id", allowed_tables={TABLE}, max_rows=1

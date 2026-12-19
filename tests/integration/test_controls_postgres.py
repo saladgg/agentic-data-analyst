@@ -16,12 +16,12 @@ import os
 from datetime import UTC, datetime
 
 import pytest
-from ai_bi_analytics.core.errors import QueryTooExpensiveError
-from ai_bi_analytics.db.session import build_engine_kwargs
-from ai_bi_analytics.services.audit import AuditLog
-from ai_bi_analytics.services.query_executor import CostLimits, execute_query
-from ai_bi_analytics.services.schema_loader import QueryScope
-from ai_bi_analytics.services.sql_validator import SQLGuard
+from agentic_data_analyst.core.errors import QueryTooExpensiveError
+from agentic_data_analyst.db.session import build_engine_kwargs
+from agentic_data_analyst.services.audit import AuditLog
+from agentic_data_analyst.services.query_executor import CostLimits, execute_query
+from agentic_data_analyst.services.schema_loader import QueryScope
+from agentic_data_analyst.services.sql_validator import SQLGuard
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -187,7 +187,7 @@ def test_cost_gate_uses_real_plans(readonly_session):
 def test_row_filters_hold_on_postgres(readonly_session):
     """Per-client row filters (audit FEAT-7), including a CTE that shadows
     the table's name and a self-join."""
-    from ai_bi_analytics.services.sql_validator import apply_row_filters
+    from agentic_data_analyst.services.sql_validator import apply_row_filters
 
     filters = {TABLE: "id <= 3"}
     queries = [

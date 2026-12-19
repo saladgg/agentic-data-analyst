@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from ai_bi_analytics.agent.models import TRANSITIONS, RunStatus
+from agentic_data_analyst.agent.models import TRANSITIONS, RunStatus
 
 ROOT = Path(__file__).resolve().parents[1]
 ENDS = {RunStatus.FAILED, RunStatus.CANCELLED}

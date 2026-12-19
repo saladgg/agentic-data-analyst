@@ -3,7 +3,7 @@
 from datetime import date, datetime
 
 import pytest
-from ai_bi_analytics.agent.periods import Grain, PeriodAxis, listed, parse_period
+from agentic_data_analyst.agent.periods import Grain, PeriodAxis, listed, parse_period
 
 
 @pytest.mark.parametrize(
