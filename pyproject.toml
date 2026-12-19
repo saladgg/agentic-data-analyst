@@ -3,9 +3,9 @@ requires = ["setuptools>=82"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai-bi-analytics"
+name = "agentic-data-analyst"
 version = "1.10.0"
-description = "AI-powered Business Intelligence backend built with FastAPI and PostgreSQL."
+description = "Agentic data analyst for PostgreSQL: plans the analysis, runs guarded read-only SQL, computes exact metrics and writes traceable reports."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "MIT"
@@ -65,11 +65,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/saladgg/ai-bi-analytics"
-Repository = "https://github.com/saladgg/ai-bi-analytics"
-Documentation = "https://github.com/saladgg/ai-bi-analytics/blob/main/docs/architecture.md"
-Changelog = "https://github.com/saladgg/ai-bi-analytics/blob/main/CHANGELOG.md"
-Issues = "https://github.com/saladgg/ai-bi-analytics/issues"
+Homepage = "https://github.com/saladgg/agentic-data-analyst"
+Repository = "https://github.com/saladgg/agentic-data-analyst"
+Documentation = "https://github.com/saladgg/agentic-data-analyst/blob/main/docs/architecture.md"
+Changelog = "https://github.com/saladgg/agentic-data-analyst/blob/main/CHANGELOG.md"
+Issues = "https://github.com/saladgg/agentic-data-analyst/issues"
 
 
 [tool.setuptools.packages.find]

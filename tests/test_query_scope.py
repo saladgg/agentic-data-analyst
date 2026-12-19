@@ -240,7 +240,10 @@ def test_env_example_loads(tmp_path, monkeypatch):
 
     cfg = Settings(_env_file=example)
 
-    assert cfg.queryable_tables == ["products"]
+    # The tables `make demo-data` loads, so the README's demo can answer.
+    from evals import dataset
+
+    assert cfg.queryable_tables == list(dataset.TABLES)
     assert cfg.redis_url.host == "localhost"
 
 

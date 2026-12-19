@@ -8,7 +8,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "ai-bi-analytics"
+name = "agentic-data-analyst"
 version = "1.10.0"
 source = { editable = "." }
 dependencies = [

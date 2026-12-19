@@ -3,7 +3,7 @@
   "title": "Analysis runs",
   "description": "Whether analysis runs finish, why they don't, and what they cost. See docs/architecture.md, Operating analysis runs.",
   "tags": [
-    "ai-bi-analytics"
+    "agentic-data-analyst"
   ],
   "timezone": "utc",
   "schemaVersion": 39,

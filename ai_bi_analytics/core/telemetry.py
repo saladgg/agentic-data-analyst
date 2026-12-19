@@ -44,9 +44,11 @@ def package_version() -> str:
     a source checkout without `uv sync`.
     """
     try:
-        return importlib.metadata.version("ai-bi-analytics")
+        return importlib.metadata.version("agentic-data-analyst")
     except importlib.metadata.PackageNotFoundError:
-        logger.warning("ai-bi-analytics package metadata not found; version unknown")
+        logger.warning(
+            "agentic-data-analyst package metadata not found; version unknown"
+        )
         return UNKNOWN_VERSION
 
 

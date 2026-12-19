@@ -137,19 +137,43 @@ def build_provider(cfg: Settings) -> ChatProvider:
 
 RETRY_STATUSES = frozenset({408, 409, 429})
 # These come as a 429 too, but waiting doesn't help: someone has to pay.
-QUOTA_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
+# OpenAI's code varies (credit_balance_exhausted since 2026); its type stays
+# insufficient_quota.
+QUOTA_CODES = frozenset(
+    {"insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted"}
+)
 RETRY_BASE_SECONDS = 0.5
 # The longest the provider may make a caller wait (Retry-After).
 MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def is_quota(exc: openai.APIError) -> bool:
+    """Whether the account has run out: retrying only spends the retries."""
+    return exc.code in QUOTA_CODES or exc.type == "insufficient_quota"
 
 
 def is_transient(exc: openai.APIError) -> bool:
     """Whether the same request may succeed a moment later."""
     if isinstance(exc, openai.APIConnectionError):  # includes timeouts
         return True
-    if not isinstance(exc, openai.APIStatusError) or exc.code in QUOTA_CODES:
+    if not isinstance(exc, openai.APIStatusError) or is_quota(exc):
         return False
     return exc.status_code in RETRY_STATUSES or exc.status_code >= 500
+
+
+def _public_message(exc: openai.APIError) -> str | None:
+    """What the caller may know: whether waiting helps, never account details."""
+    if is_quota(exc):
+        return (
+            "The language model's account has no credit left; an operator "
+            "has to add some."
+        )
+    if not is_transient(exc):
+        return (
+            "The language model refused the request; an operator has to "
+            "check its key and settings."
+        )
+    return None
 
 
 def retry_delay(exc: openai.APIError, attempt: int) -> float:
@@ -237,7 +261,9 @@ class OpenAIProvider:
                     # Provider errors carry request ids, quota and account
                     # details; keep them in the log, not the response
                     # (audit SEC-4).
-                    raise LLMUnavailableError(retryable=is_transient(exc)) from exc
+                    raise LLMUnavailableError(
+                        _public_message(exc), retryable=is_transient(exc)
+                    ) from exc
 
                 usage = _usage(getattr(response, "usage", None))
                 _record_usage(span, model, usage)
@@ -265,7 +291,7 @@ class OpenAIProvider:
             try:
                 return cast(OpenAI, self._client).chat.completions.create(**request)
             except openai.APIError as exc:
-                if exc.code in QUOTA_CODES:
+                if is_quota(exc):
                     logger.error("The LLM provider's quota is used up (%s)", exc.code)
                 if attempt >= self._max_retries or not is_transient(exc):
                     raise

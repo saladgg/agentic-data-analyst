@@ -1,7 +1,7 @@
 # Example Setup
 
 Quick-start helpers for bringing up a working PostgreSQL environment for the
-`ai-bi-analytics` service. Use these to seed a database the API can query
+`agentic-data-analyst` service. Use these to seed a database the API can query
 during local development or demos.
 
 ## Contents

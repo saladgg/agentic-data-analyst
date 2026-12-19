@@ -9,11 +9,11 @@ IDs match across the pair.
 > general audit backlog ([`01`](01_general_audit_todos.md)) closed.
 >
 > **Input:** a ChatGPT-generated draft roadmap
-> (`agentic_data_analyst_todos.md` at the repo root). This document
-> keeps its goal and its scope order, but it is written against the
-> code. Section 2 says what changed and why. Once this pair is
-> accepted, the draft can be deleted: every item in it is either mapped
-> here or listed as cut.
+> (`agentic_data_analyst_todos.md` at the repo root; deleted in Phase 8,
+> and still in the git history). This document keeps its goal and its
+> scope order, but it is written against the code. Section 2 says what
+> changed and why: every item in the draft is either mapped here or
+> listed as cut.
 
 ---
 

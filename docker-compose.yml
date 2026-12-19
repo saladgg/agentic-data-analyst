@@ -3,6 +3,10 @@
 # is reachable from other machines. For live-reload development, see
 # docker-compose.dev.yml (`make docker-up-dev`).
 
+# A fixed project name, so volumes and networks don't follow the checkout's
+# directory name.
+name: agentic-data-analyst
+
 x-redis-password: &redis-password ${REDIS_PASSWORD:-redis_dev_pwd}
 
 # What the API and the worker share: the same image, connections and the

@@ -6,6 +6,28 @@ have the history: the general audit, then the agentic data analyst.
 
 ## Request path
 
+One question, from the client to the rows and back:
+
+```mermaid
+flowchart TD
+    client([Client: HTTP, web app or MCP]) -->|question + API key| auth[Authenticate the key<br/>rate limit per client]
+    auth --> scope[Query scope<br/>narrowed to the client]
+    scope --> cache{Cached answer?}
+    cache -->|hit| reply([Rows, SQL, assumptions])
+    cache -->|miss| budget[Daily token budget]
+    budget --> generate[Generate SQL<br/>LLM, structured output]
+    generate --> guard[SQL guard<br/>one SELECT, allowed tables,<br/>redactions, row filters]
+    guard -->|rejected: error fed back| generate
+    guard --> execute[Execute<br/>read-only role, READ ONLY transaction,<br/>cost gate, row cap]
+    execute -->|error in the query: fed back| generate
+    execute --> explain[Explain<br/>optional LLM call]
+    explain --> store[Cache write]
+    store --> reply
+    auth -.->|one row per question, however it ends| audit[(audit.query_log<br/>INSERT-only role)]
+```
+
+Where each stage lives:
+
 ```
 POST /api/v1/query
   │
@@ -229,10 +251,10 @@ for callers that only need the rows.
 
 ## Agent layer
 
-Phases 1 to 7 are built: durable runs, planned by the model, executed
+All eight phases are done: durable runs, planned by the model, executed
 through tools, with exact metrics, validated findings and a report, two
-places where a run waits for a person, and an MCP server. Phase 8 is the
-rename and release. The design is in
+places where a run waits for a person, an MCP server, and the rename and
+2.0.0 release. The design is in
 [`todos/02_agentic_data_analyst.md`](todos/02_agentic_data_analyst.md)
 and the backlog in
 [`todos/02_agentic_data_analyst_todos.md`](todos/02_agentic_data_analyst_todos.md).
@@ -242,14 +264,64 @@ metrics, then validated findings, then a report. Its only access to data
 is `QueryPipeline.run`, so every control in the table above still applies.
 Everything ships behind `AGENT_ENABLED` (default off).
 
+`POST /api/v1/runs` stores the run as `queued`; a worker leases it
+(`FOR UPDATE SKIP LOCKED`) and moves it through these states, each
+transition checked against `TRANSITIONS` in `agent/models.py`. Every state
+that isn't final can also go to `failed` or `cancelled`
+(`tests/test_docs.py` checks this diagram against the table):
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> planning
+    planning --> needs_input: the objective is ambiguous
+    needs_input --> planning: answered
+    planning --> awaiting_approval: approval asked for, or over the token threshold
+    planning --> executing
+    awaiting_approval --> executing: approved
+    executing --> replanning: a step failed in a way another question may avoid
+    replanning --> awaiting_approval
+    replanning --> executing
+    executing --> analysing: every step done
+    analysing --> reporting: findings validated
+    reporting --> completed
+    completed --> [*]
 ```
-POST /api/v1/runs ──► agent.runs (queued) ──► worker leases the run (FOR UPDATE SKIP LOCKED)
-                                                 │
-   queued ─► planning ─► [awaiting_approval] ─► executing ─► analysing ─► reporting ─► completed
-                │  ▲                               │   │
-                │  └─────── replanning ◄───────────┘   │   ask_data ─► QueryPipeline.run(explain=false)
-                └─► needs_input ─► planning            │   compute  ─► exact Decimal metrics
-   any non-terminal ─► cancelled | failed              └─► every step checkpointed + run_events row
+
+The run's only way to the business data is through the pipeline above,
+under the same roles and guards (I-1):
+
+```mermaid
+flowchart LR
+    subgraph run [Analysis run, in the worker]
+        planner[Planner<br/>LLM] -->|plan: questions and calculations| runner[Runner]
+        runner -->|a question, never SQL| askdata[ask_data tool]
+        runner -->|an operation on stored rows| compute[compute tool<br/>Decimal, in code]
+    end
+    askdata --> pipeline[QueryPipeline.run]
+    pipeline --> guard[SQL guard]
+    guard --> business[(Business tables<br/>read-only role)]
+    pipeline -.-> audit[(audit.query_log<br/>INSERT-only role)]
+    runner --> state[(agent schema<br/>agent role)]
+```
+
+From the stored rows to a report, numbers come from code and words from
+the model:
+
+```mermaid
+flowchart LR
+    evidence[Evidence<br/>rows + the SQL that ran] --> metrics[Metrics<br/>exact, from the rows]
+    metrics --> findings[Findings<br/>chosen by code]
+    findings --> validate{Recomputed<br/>from the rows?}
+    validate -->|no| failed([failed: validation_failed])
+    validate -->|yes| narrator[Narrator<br/>LLM writes placeholders]
+    narrator --> checks{Narrative checks}
+    checks -->|rejected twice, or no LLM| phrases[Fixed phrases]
+    checks -->|passed| report[Report data<br/>placeholders filled from metrics]
+    phrases --> report
+    report --> json[JSON]
+    report --> markdown[Markdown]
+    report --> html[HTML]
 ```
 
 ### What runs today (Phases 1 to 7)
@@ -293,7 +365,7 @@ holds the key can approve what the same key submitted. An approval is
 therefore a check on the plan and its cost, not separation of duties. In
 the web app, where everyone shares one client, anyone signed in can
 approve any run. Naming the person, and deciding who may approve, needs
-the per-user identity and roles planned in the root `todos.md`.
+per-user identity and roles, which are not built yet.
 
 ### Operating analysis runs
 
@@ -606,6 +678,10 @@ the 2.0.0.
 become `agentic-data-analyst`. The import package stays `ai_bi_analytics`:
 renaming it would touch every file and make `git blame` useless, for a
 cosmetic gain.
+
+**Status.** Done (Phase 8, 2.0.0): the distribution, the default
+`APP_NAME`, the images, the compose project and the README are
+`agentic-data-analyst`; the GitHub repository follows on release.
 
 **Revisit when** the package is published under the new name and the old
 import path confuses users.

@@ -7,14 +7,15 @@ there. Ship order is phase order. Each phase is **one PR and one
 release**, behind `AGENT_ENABLED` (D-10). Effort: S ≤ ½ day, M ≤ 2 days,
 L > 2 days.
 
-> **Status (2026-12-18):** Phases 0 to 6 released (v1.9.0), and Phase 7
-> (the MCP server) done on `feat/mcp-server`.
+> **Status (2026-12-18):** All phases done. Phases 0 to 7 released
+> (v1.5.0 to v1.10.0); Phase 8 (the rename, README and 2.0.0) on
+> `feat/agentic-data-analyst`.
 > **Three things need a funded OpenAI account** (design doc §9): BASE-1's
 > live-model numbers; any live evaluation of the planner and the narrator,
 > including the first human narrative review and whether a real model asks
 > when it should (HITL-1); and real values for EVAL-4's thresholds.
-> Phase 8 is next, starting with SHIP-1. Supersedes the root-level
-> `agentic_data_analyst_todos.md` draft (mapped in §2 of the design doc).
+> Supersedes the root-level `agentic_data_analyst_todos.md` draft (mapped
+> in §2 of the design doc; deleted in Phase 8).
 >
 > **Every phase PR, in addition to its items:**
 > - keeps `make check` green, including **100% line and branch
@@ -781,41 +782,66 @@ same controls, visible in the same audit log.
 
 ## Phase 8 — Positioning and release 🟢 (M) → `feat!: agentic-data-analyst` (2.0.0)
 
-- [ ] **SHIP-1 — Rename.** (S) (D-11)
-  - [ ] Rename the GitHub repo (redirects keep links working), the
-    distribution name in `pyproject.toml`, the image name, compose project
-    and README title. The import package stays `ai_bi_analytics`.
-  - [ ] CHANGELOG entry explaining the rename and that 1.x remains the
-    single-question API, which is still fully supported.
-- [ ] **SHIP-2 — README rewrite.** (M)
-  - [ ] Lead with the problem and the milestone demo (GIF), then the
-    architecture, the security model (the invariants I-1 to I-9 in plain
-    words), quick start, API examples and eval results.
-  - [ ] The current README's single-question material moves to
-    `docs/query-api.md`.
-- [ ] **SHIP-3 — Diagrams.** (S)
-  - [ ] Request lifecycle, run state machine, data-access boundary (agent
-    → `ask_data` → pipeline → guard → read-only DB), and the report
-    pipeline (evidence → metrics → findings → narrator → validators →
-    renderers). Mermaid in the docs.
+- [x] **SHIP-1 — Rename.** (S) (D-11)
+  - [x] The distribution (`agentic-data-analyst` in `pyproject.toml`, and
+    the version lookup that reads it), the default `APP_NAME` (so the
+    OpenTelemetry service and the MCP server name), the API's OpenAPI
+    title, the image names in the Makefile and CI, a fixed compose project
+    name, the web package and the monitoring examples. The import package
+    stays `ai_bi_analytics`; container, database and role names stay too.
+    **After merge:** the GitHub repository is renamed (`gh repo rename`),
+    with the local remote and Coveralls following.
+  - [x] The CHANGELOG entry is the release commit's `BREAKING CHANGE`
+    footer (semantic-release writes the CHANGELOG): the new names, what
+    an upgrade changes, and that the 1.x single-question API is unchanged.
+- [x] **SHIP-2 — README rewrite.** (M)
+  - [x] It leads with the problem and the demo GIF, then what it does (the
+    milestone, end to end), the architecture, the security model (I-1 to
+    I-9 in plain words, and what remains), how to try it, API examples
+    and the evaluation results.
+  - [x] The single-question material moved to `docs/query-api.md`.
+    **Also moved:** every setting to `docs/configuration.md`, and running
+    it, the layout, commands, hooks, tests and releases to
+    `docs/development.md`.
+- [x] **SHIP-3 — Diagrams.** (S)
+  - [x] Mermaid in `docs/architecture.md`: the request path, the run's
+    states, the data-access boundary and the report pipeline; an overview
+    in the README. `tests/test_docs.py` checks the state diagram against
+    `TRANSITIONS`.
 - [ ] **SHIP-4 — Benchmark and demo.** (S)
-  - [ ] Publish the eval methodology and the latest nightly results.
-  - [ ] A 2–3 minute demo video of the milestone scenario plus one
-    approval.
-- [ ] **SHIP-5 — Clean up.** (S)
-  - [ ] Delete the root `agentic_data_analyst_todos.md` draft, and fold
-    the root `todos.md` leftovers into issues or delete them.
-  - [ ] Update the status stamps in this file and in `docs/todos/README.md`.
+  - [x] The methodology and the latest results are in `evals/README.md`
+    ("Latest results") and the README. **Not done:** live-model results.
+    The nightly workflow has been skipping without an `OPENAI_API_KEY`
+    secret; the README says so.
+  - [x] A demo GIF (`docs/assets/demo.gif`, `make demo-gif`): the milestone
+    report, a figure traced to its rows, and a plan approved, filmed in
+    the real web app and API with recorded model answers, and labelled as
+    such. **Not done:** the 2–3 minute narrated video, which is the
+    maintainer's to record.
+- [x] **SHIP-5 — Clean up.** (S)
+  - [x] The root `agentic_data_analyst_todos.md` draft is deleted. The
+    root `todos.md` is not in the repository (untracked personal notes),
+    so there was nothing to fold in; the one doc that pointed at it no
+    longer does.
+  - [x] The status stamps in this file and in `docs/todos/README.md`.
 
 **Exit:** a new developer runs `make docker-up` plus one command and
 reproduces the demo. The evaluation numbers support every claim in the
 README.
 
+**Exit, as met:** `make docker-up` then `make demo-data` loads the shop the
+demo asks about, so with an OpenAI key the milestone question runs in the
+web app (the seeding and the read-only role's access were tested on the
+shipped roles; the live model was not). Without a key, `make demo` runs the
+same app and API with the recorded answers. Every number in the README
+comes from a test, a replay or the load test; none claims live-model
+accuracy.
+
 ---
 
 ## Next step
 
-Phase 8, positioning and the 2.0.0 release. As soon as the OpenAI account
-is funded, run `make eval` and `make eval-agent`, set
-`evals/thresholds.toml` by the results, and fill in the first narrative
-review.
+After 2.0.0: rename the GitHub repository. Then, as soon as the OpenAI
+account is funded, add the `OPENAI_API_KEY` secret so the nightly
+evaluation runs, set `evals/thresholds.toml` by its results, publish them
+in `evals/README.md`, and fill in the first narrative review.

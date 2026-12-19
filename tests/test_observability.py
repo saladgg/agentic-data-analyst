@@ -406,7 +406,7 @@ def test_version_falls_back_without_package_metadata(monkeypatch, caplog):
     import importlib.metadata
 
     def missing(_name):
-        raise importlib.metadata.PackageNotFoundError("ai-bi-analytics")
+        raise importlib.metadata.PackageNotFoundError("agentic-data-analyst")
 
     monkeypatch.setattr(importlib.metadata, "version", missing)
 

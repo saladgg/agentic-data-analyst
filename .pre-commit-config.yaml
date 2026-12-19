@@ -1,4 +1,4 @@
-# Pre-commit hooks for ai-bi-analytics: catch locally what CI would fail on.
+# Pre-commit hooks for agentic-data-analyst: catch locally what CI would fail on.
 #
 # Install once per clone (wires up BOTH the commit and the push hook):
 #     make hooks-install

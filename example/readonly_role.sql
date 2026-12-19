@@ -1,4 +1,4 @@
--- Least-privilege, read-only role for the ai-bi-analytics query service
+-- Least-privilege, read-only role for the agentic-data-analyst query service
 -- (audit SEC-2). Idempotent: safe to re-run, also rotates the password.
 --
 -- Run as a role that owns the target tables (or a superuser):
