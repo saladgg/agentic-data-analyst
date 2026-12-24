@@ -1,6 +1,6 @@
 # The web app (build context: web/). Base pinned by digest, like the API's
 # image; Dependabot bumps the tag and digest together.
-FROM node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 # The same version as package.json's packageManager.
 RUN npm install --global pnpm@11.6.0
 WORKDIR /app
@@ -11,7 +11,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Needs no settings: they are read when the server starts.
 RUN pnpm build
 
-FROM node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 # Alpine's fixes since the base was built. CI passes today's date so a
 # cached layer can't pin stale packages.
 ARG APK_CACHE_BUST=unset
